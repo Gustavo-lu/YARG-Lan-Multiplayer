@@ -57,6 +57,15 @@ namespace YARG.Gameplay.Player
         /// </remarks>
         public double InputCalibration => -Player.Profile.InputCalibrationSeconds;
 
+        /// <summary>
+        /// The visual time this player's highway is drawn at. LAN players are drawn
+        /// <see cref="NetplayManager.REMOTE_INPUT_DELAY"/> in the past, matching their delayed engine,
+        /// so their hits land on the strike line.
+        /// </summary>
+        public double VisualTime => Player.IsRemote
+            ? GameManager.VisualTime - NetplayManager.REMOTE_INPUT_DELAY
+            : GameManager.VisualTime;
+
         public abstract BaseEngine BaseEngine { get; }
 
         public BaseStats BaseStats => BaseEngine.BaseStats;
@@ -134,7 +143,7 @@ namespace YARG.Gameplay.Player
             //Ensure hud elements get repositioned on screen size change
             if (ScreenSizeDetector.HasScreenSizeChanged)
             {
-                UpdateVisuals(GameManager.VisualTime);
+                UpdateVisuals(VisualTime);
             }
         }
 
@@ -194,7 +203,7 @@ namespace YARG.Gameplay.Player
                 UpdateInputs(GameManager.InputTime);
             }
 
-            UpdateVisuals(GameManager.VisualTime);
+            UpdateVisuals(VisualTime);
         }
 
         protected abstract void UpdateVisuals(double visualTime);

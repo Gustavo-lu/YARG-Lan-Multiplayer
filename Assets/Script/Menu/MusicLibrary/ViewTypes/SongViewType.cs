@@ -7,6 +7,7 @@ using YARG.Player;
 using YARG.Playlists;
 using YARG.Scores;
 using YARG.Song;
+using YARG.Netplay;
 
 namespace YARG.Menu.MusicLibrary
 {
@@ -151,6 +152,12 @@ namespace YARG.Menu.MusicLibrary
             base.PrimaryButtonClick();
 
             if (PlayerContainer.Players.Count <= 0)
+            {
+                return;
+            }
+
+            // LAN: only the PC whose turn it is picks the song
+            if (!NetplayManager.CanPickSong())
             {
                 return;
             }
