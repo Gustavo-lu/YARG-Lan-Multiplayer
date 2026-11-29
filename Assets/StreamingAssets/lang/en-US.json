@@ -931,6 +931,7 @@
             "Experimental": "Experimental"
         },
         "Header": {
+            "Netplay": "LAN Multiplayer",
             "Other": "Other",
             "Display": "Display",
             "Volume": "Volume",
@@ -1552,6 +1553,23 @@
             "DataStreamEnable": {
                 "Name": "Enable UDP data stream",
                 "Description": "Enables sending of UDP information packets over the network, for software such as YALCY."
+            },
+            "NetplayModeSetting": {
+                "Name": "LAN Mode",
+                "Description": "Off: play alone. Host: other PCs join you and you choose the songs. Client: join the host at the IP below. Every PC needs the same songs.",
+                "Dropdown": {
+                    "Off": "Off",
+                    "Host": "Host",
+                    "Client": "Client"
+                }
+            },
+            "NetplayHostIP": {
+                "Name": "LAN Host IP",
+                "Description": "IP address of the host PC (only used in Client mode)."
+            },
+            "NetplayPort": {
+                "Name": "LAN Port",
+                "Description": "TCP port used by the host. Must be the same on every PC."
             },
             "RB3EEnabled": {
                 "Name": "Enable RB3E Stage Kit data stream",

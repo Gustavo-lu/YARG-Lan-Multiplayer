@@ -29,6 +29,7 @@ using YARG.Scores;
 using YARG.Settings;
 using YARG.Venue.Characters;
 using YARG.Venue.VenueCamera;
+using YARG.Netplay;
 
 namespace YARG.Gameplay
 {
@@ -224,6 +225,8 @@ namespace YARG.Gameplay
         {
             YargLogger.LogInfo("Exiting song");
 
+            NetplayManager.EndSession();
+
             if (Navigator.Instance != null)
             {
                 Navigator.Instance.NavigationEvent -= OnNavigationEvent;
@@ -370,6 +373,12 @@ namespace YARG.Gameplay
 
         public void Pause(bool showMenu = true)
         {
+            // Failing happens on every PC by itself (same engines everywhere), so only share manual pauses
+            if (showMenu && !PlayerHasFailed)
+            {
+                NetplayManager.SendPause(true);
+            }
+
             _songRunner.Pause();
             PauseCore(showMenu);
         }
@@ -436,6 +445,8 @@ namespace YARG.Gameplay
 
         public async void Resume(double? rewindDuration = null)
         {
+            NetplayManager.SendPause(false);
+
             // We don't rewind in practice mode or in replay, so we can skip all the BS
             if (IsPractice || IsReplay)
             {

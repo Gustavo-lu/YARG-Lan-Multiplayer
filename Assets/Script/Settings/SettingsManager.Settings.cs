@@ -18,6 +18,7 @@ using YARG.Menu.History;
 using YARG.Menu.MusicLibrary;
 using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
+using YARG.Netplay;
 using YARG.Playback;
 using YARG.Player;
 using YARG.Scores;
@@ -582,6 +583,16 @@ namespace YARG.Settings
             #region Experimental
 
             public ToggleSetting DataStreamEnable { get; } = new(false, DataStreamEnableCallback );
+
+            public DropdownSetting<NetplayMode> NetplayModeSetting { get; } =
+                new(NetplayMode.Off, _ => NetplayManager.ApplySettingsIfRunning())
+                {
+                    NetplayMode.Off,
+                    NetplayMode.Host,
+                    NetplayMode.Client
+                };
+            public IPv4Setting NetplayHostIP { get; } = new("192.168.0.2", _ => NetplayManager.ApplySettingsIfRunning());
+            public IntSetting NetplayPort { get; } = new(7777, 1024, 65535, _ => NetplayManager.ApplySettingsIfRunning());
             public DropdownSetting<BandComboType> BandComboTypeSetting { get; } = new(BandComboType.Off)
             {
                 BandComboType.Off,

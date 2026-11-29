@@ -19,6 +19,7 @@ using YARG.Menu.Persistent;
 using YARG.Menu.Filters;
 using YARG.Player;
 using YARG.Song;
+using YARG.Netplay;
 
 namespace YARG.Menu.DifficultySelect
 {
@@ -553,6 +554,9 @@ namespace YARG.Menu.DifficultySelect
                 speed = Mathf.Clamp(speed, 0.1f, 50.0f);
                 _songSpeed = speed;
                 GlobalVariables.State.SongSpeed = speed;
+
+                // LAN: the host announces the song, clients take the host's speed
+                NetplayManager.OnSongChosen();
 
                 GlobalVariables.Instance.LoadScene(SceneIndex.Gameplay);
                 return;

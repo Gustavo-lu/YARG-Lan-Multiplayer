@@ -42,6 +42,13 @@ namespace YARG.Player
         public int ReplayIndex = -1;
 
         /// <summary>
+        /// LAN player on another PC (also <see cref="IsReplay"/>, its inputs arrive over the network).
+        /// </summary>
+        public bool IsRemote;
+        public int  NetPeer  = -1;
+        public int  NetIndex = -1;
+
+        /// <summary>
         /// Overrides the engine parameters in the gameplay player.
         /// This is only used when loading replays.
         /// </summary>
@@ -68,10 +75,10 @@ namespace YARG.Player
                 ?? EnginePreset.Default;
             ThemePreset = CustomContentManager.ThemePresets.GetPresetById(Profile.ThemePreset)
                 ?? ThemePreset.Default;
-            ColorProfile = replay.GetColorProfile(Profile.ColorProfile)
+            ColorProfile = replay?.GetColorProfile(Profile.ColorProfile)
                 ?? CustomContentManager.ColorProfiles.GetPresetById(Profile.ColorProfile)
                 ?? ColorProfile.Default;
-            CameraPreset = replay.GetCameraPreset(Profile.CameraPreset)
+            CameraPreset = replay?.GetCameraPreset(Profile.CameraPreset)
                 ?? CustomContentManager.CameraSettings.GetPresetById(Profile.CameraPreset)
                 ?? CameraPreset.Default;
 
