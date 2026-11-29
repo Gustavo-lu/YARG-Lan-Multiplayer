@@ -102,6 +102,15 @@ namespace YARG.Menu.Navigation
             _AddNavigatable(navigatable);
         }
 
+        public int IndexOf(NavigatableBehaviour navigatable) => _navigatables.IndexOf(navigatable);
+
+        public void InsertNavigatable(int index, NavigatableBehaviour navigatable)
+        {
+            _AddNavigatable(navigatable);
+            _navigatables.Remove(navigatable);
+            _navigatables.Insert(Mathf.Clamp(index, 0, _navigatables.Count), navigatable);
+        }
+
         public void AddNavigatable(GameObject gameObj)
         {
             if (!gameObj.TryGetComponent<NavigatableBehaviour>(out var navigatable))

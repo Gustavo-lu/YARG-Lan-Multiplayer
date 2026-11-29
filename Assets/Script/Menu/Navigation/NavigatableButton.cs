@@ -26,6 +26,17 @@ namespace YARG.Menu.Navigation
             _onClick.RemoveAllListeners();
         }
 
+        /// <summary>Like <see cref="SetOnClickEvent"/>, but also mutes the listeners set in the inspector (for cloned buttons).</summary>
+        public void ReplaceOnClickEvent(UnityAction a)
+        {
+            for (int i = 0; i < _onClick.GetPersistentEventCount(); i++)
+            {
+                _onClick.SetPersistentListenerState(i, UnityEventCallState.Off);
+            }
+
+            SetOnClickEvent(a);
+        }
+
         public void SetOnClickEvent(UnityAction a)
         {
             _onClick.RemoveAllListeners();

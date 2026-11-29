@@ -18,6 +18,11 @@ namespace YARG.Menu.Dialogs
             RenameAction?.Invoke(_inputField.text);
         }
 
+        public void SetText(string text)
+        {
+            _inputField.text = text;
+        }
+
         public void ActivateInputField()
         {
             _inputField.ActivateInputField();

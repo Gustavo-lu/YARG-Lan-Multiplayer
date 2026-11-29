@@ -123,6 +123,49 @@ namespace YARG.Netplay
             Shutdown();
         }
 
+        public static NetplayMode Mode => Instance != null ? Instance._mode : NetplayMode.Off;
+        public static int ConnectedPeers => Instance != null ? Instance._peers.Count : 0;
+
+        /// <summary>Starts hosting, joins (uses the NetplayHostIP setting) or goes offline. Not saved: the game always starts offline.</summary>
+        public static void SetMode(NetplayMode mode)
+        {
+            if (Instance == null) return;
+
+            Instance._mode = mode;
+            Instance._settingsDirty = true;
+        }
+
+        /// <summary>This PC's LAN IPv4 addresses, for the other players to type in.</summary>
+        public static string LocalAddresses()
+        {
+            var addresses = new List<string>();
+            try
+            {
+                foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                        nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    {
+                        continue;
+                    }
+
+                    foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        if (unicast.Address.AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            addresses.Add(unicast.Address.ToString());
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                YargLogger.LogException(e, "Netplay: failed to list network interfaces");
+            }
+
+            return addresses.Count > 0 ? string.Join(", ", addresses) : "unknown";
+        }
+
         /// <summary>Called when any netplay setting changes (also once for each of them on settings load).</summary>
         public static void ApplySettingsIfRunning()
         {
@@ -135,7 +178,6 @@ namespace YARG.Netplay
             Shutdown();
 
             var settings = SettingsManager.Settings;
-            _mode = settings.NetplayModeSetting.Value;
             int port = settings.NetplayPort.Value;
 
             _cancel = new CancellationTokenSource();
@@ -164,7 +206,7 @@ namespace YARG.Netplay
                     return;
                 }
 
-                ToastManager.ToastInformation($"LAN: hosting on port {port}");
+                ToastManager.ToastInformation($"LAN: room open, friends join with IP {LocalAddresses()}");
                 Task.Run(() => AcceptLoop(_listener, token));
             }
             else if (_mode == NetplayMode.Client)
