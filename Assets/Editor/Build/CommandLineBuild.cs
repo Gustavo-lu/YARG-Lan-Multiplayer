@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.AddressableAssets.Build;
 using UnityEditor.AddressableAssets.Settings;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
@@ -19,8 +20,12 @@ namespace Editor.Build
 
         private static void Build(BuildTarget target, string defaultOutput)
         {
+            // -scriptsOnly patches the code of an existing build (much faster, assets untouched)
+            bool scriptsOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "-scriptsOnly") >= 0;
+
             // This project has "build addressables with player" off, so do it first or the game has no assets
-            AddressableAssetSettings.BuildPlayerContent(out var addressablesResult);
+            var addressablesResult = new AddressablesPlayerBuildResult();
+            if (!scriptsOnly) AddressableAssetSettings.BuildPlayerContent(out addressablesResult);
             if (!string.IsNullOrEmpty(addressablesResult.Error))
             {
                 Debug.LogError($"Addressables build failed: {addressablesResult.Error}");
@@ -34,7 +39,7 @@ namespace Editor.Build
                 locationPathName = GetArg("-output") ?? defaultOutput,
                 target = target,
                 targetGroup = BuildTargetGroup.Standalone,
-                options = BuildOptions.None,
+                options = scriptsOnly ? BuildOptions.BuildScriptsOnly : BuildOptions.None,
             };
 
             var report = BuildPipeline.BuildPlayer(options);
