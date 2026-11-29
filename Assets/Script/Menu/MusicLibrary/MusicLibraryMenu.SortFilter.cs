@@ -11,6 +11,7 @@ using YARG.Helpers.Extensions;
 using YARG.Localization;
 using YARG.Menu.Data;
 using YARG.Menu.Persistent;
+using YARG.Netplay;
 using YARG.Playlists;
 using YARG.Settings;
 using YARG.Song;
@@ -91,7 +92,9 @@ namespace YARG.Menu.MusicLibrary
 
             if (SongContainer.Count > RecommendedSongs.RECOMMEND_SONGS_COUNT)
             {
-                _recommendedSongs = RecommendedSongs.GetRecommendedSongs();
+                var recommended = RecommendedSongs.GetRecommendedSongs()
+                    .Where(NetplayManager.IsSongAllowed).ToArray();
+                _recommendedSongs = recommended.Length > 0 ? recommended : null;
             }
             else
             {
@@ -136,6 +139,12 @@ namespace YARG.Menu.MusicLibrary
                 };
 
                 _searchField.gameObject.SetActive(false);
+            }
+
+            // LAN: only songs every connected PC has
+            if (NetplayManager.CommonSongs != null)
+            {
+                _sortedSongs = ApplyFilterPredicate(_sortedSongs, NetplayManager.IsSongAllowed);
             }
 
             string currentSearch = _searchField.FullSearchQuery;

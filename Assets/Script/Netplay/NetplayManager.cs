@@ -18,6 +18,7 @@ using YARG.Gameplay;
 using YARG.Gameplay.HUD;
 using YARG.Gameplay.Player;
 using YARG.Menu;
+using YARG.Menu.MusicLibrary;
 using YARG.Menu.Persistent;
 using YARG.Player;
 using YARG.Settings;
@@ -58,6 +59,10 @@ namespace YARG.Netplay
             Start,
             Input,
             Pause,
+            Library,  // client -> host: player name + every song hash the client has
+            Common,   // host -> clients: songs everyone has
+            Turn,     // host -> clients: whose turn it is to pick the song
+            PickSong, // client -> host: the client whose turn it is picked a song
         }
 
         private class Peer
@@ -73,6 +78,11 @@ namespace YARG.Netplay
         /// <summary>True from the moment a song is chosen together until gameplay is left.</summary>
         public static bool InSession { get; private set; }
 
+        /// <summary>Songs every connected PC has, or null when nobody is connected (no filtering).</summary>
+        public static HashSet<HashWrapper> CommonSongs { get; private set; }
+
+        public static bool IsSongAllowed(SongEntry song) => CommonSongs == null || CommonSongs.Contains(song.Hash);
+
         private readonly ConcurrentQueue<(Peer From, Msg Type, byte[] Data)> _inbox = new();
         private readonly List<Peer> _peers = new(); // host: its clients, client: only the host
 
@@ -83,6 +93,14 @@ namespace YARG.Netplay
         private int                     _nextPeerId;
 
         // Session state
+        private readonly Dictionary<int, HashSet<HashWrapper>> _libraries = new(); // host only
+
+        // Song picking rotates between PCs: host first, then clients in the order they joined
+        private readonly List<int>              _turnOrder = new(); // host only
+        private readonly Dictionary<int, string> _names    = new(); // host only
+        private int    _turnIndex;
+        private int    _turnPeer = -1;
+        private string _turnName;
         private readonly Dictionary<int, byte[][]>               _framesByPeer = new();
         private readonly Dictionary<(int, int), BasePlayer> _remotePlayers = new();
         private bool        _startReceived;
@@ -123,10 +141,16 @@ namespace YARG.Netplay
             _cancel = new CancellationTokenSource();
             var token = _cancel.Token;
 
+            _turnOrder.Clear();
+            _names.Clear();
+            _turnIndex = 0;
+            _turnPeer = -1;
+
             if (_mode == NetplayMode.Host)
             {
                 _myId = 0;
                 _nextPeerId = 0;
+                _turnOrder.Add(_myId);
                 try
                 {
                     _listener = new TcpListener(IPAddress.Any, port);
@@ -165,6 +189,8 @@ namespace YARG.Netplay
             _peers.Clear();
             while (_inbox.TryDequeue(out _)) { }
 
+            _libraries.Clear();
+            SetCommonSongs(null);
             EndSession();
         }
 
@@ -351,6 +377,8 @@ namespace YARG.Netplay
                     {
                         Send(from, Msg.Welcome, w => w.Write(from.Id));
                         ToastManager.ToastSuccess($"LAN: player {from.Id} connected ({_peers.Count} total)");
+                        _turnOrder.Add(from.Id);
+                        UpdateTurn();
                     }
                     else
                     {
@@ -365,10 +393,62 @@ namespace YARG.Netplay
                             ? $"LAN: player {from.Id} disconnected"
                             : "LAN: lost connection to host");
                     }
+
+                    if (_mode == NetplayMode.Host)
+                    {
+                        _libraries.Remove(from.Id);
+                        UpdateCommonSongs();
+
+                        int turnPos = _turnOrder.IndexOf(from.Id);
+                        _turnOrder.Remove(from.Id);
+                        if (turnPos >= 0 && turnPos < _turnIndex) _turnIndex--;
+                        UpdateTurn();
+                    }
+                    else
+                    {
+                        SetCommonSongs(null);
+                        _turnPeer = -1;
+                    }
                     break;
 
                 case Msg.Welcome:
+                {
                     _myId = reader.ReadInt32();
+                    var hashes = SongContainer.SongsByHash.Keys.ToList();
+                    string name = LocalName();
+                    Send(from, Msg.Library, w =>
+                    {
+                        w.Write(name);
+                        WriteHashes(w, hashes);
+                    });
+                    break;
+                }
+
+                case Msg.Library:
+                    if (_mode == NetplayMode.Host)
+                    {
+                        _names[from.Id] = reader.ReadString();
+                        _libraries[from.Id] = ReadHashes(reader);
+                        UpdateCommonSongs();
+                        UpdateTurn(); // the name is known now
+                    }
+                    break;
+
+                case Msg.Common:
+                    SetCommonSongs(ReadHashes(reader));
+                    break;
+
+                case Msg.Turn:
+                {
+                    int turnPeer = reader.ReadInt32();
+                    _turnName = reader.ReadString();
+                    SettingsManager.Settings.NoFail.Value = (NoFailMode) reader.ReadInt32();
+                    SetTurn(turnPeer);
+                    break;
+                }
+
+                case Msg.PickSong:
+                    OnPickSongMessage(from, reader, data);
                     break;
 
                 case Msg.Song:
@@ -376,7 +456,8 @@ namespace YARG.Netplay
                     break;
 
                 case Msg.Frames:
-                    if (_mode == NetplayMode.Host && InSession)
+                    // Accepted while the host is still choosing its instrument for a client's pick
+                    if (_mode == NetplayMode.Host && (InSession || _pendingSong != null))
                     {
                         _framesByPeer[from.Id] = ReadFrames(reader);
                     }
@@ -460,18 +541,134 @@ namespace YARG.Netplay
                 return;
             }
 
-            _pendingSong = songs[0];
-            _hostSpeed = speed;
             // The fail rules must match on every PC or the band would fail on one machine only
             SettingsManager.Settings.NoFail.Value = noFail;
+            JoinSong(songs[0], speed);
+        }
+
+        // Host: the client whose turn it is picked a song (it already chose its instrument)
+        private void OnPickSongMessage(Peer from, BinaryReader reader, byte[] data)
+        {
+            if (_mode != NetplayMode.Host) return;
+
+            var hash = HashWrapper.Deserialize(reader.BaseStream);
+            float speed = reader.ReadSingle();
+
+            bool canJoin = from.Id == _turnPeer && !InSession && _pendingSong == null &&
+                GlobalVariables.Instance.CurrentScene == SceneIndex.Menu && MenuManager.Instance != null &&
+                SongContainer.SongsByHash.ContainsKey(hash);
+            if (!canJoin)
+            {
+                // shortcut: the picker then plays alone (empty band); a proper "rejected" reply could send it back to the menu
+                ToastManager.ToastWarning($"LAN: {_turnName} picked a song, go back to the music library to join");
+                Send(from, Msg.Start, w => w.Write(0));
+                return;
+            }
+
+            _framesByPeer.Clear();
+            _remotePlayers.Clear();
+
+            // Everyone else gets the usual song announcement with the host's fail rules
+            var noFail = SettingsManager.Settings.NoFail.Value;
+            Broadcast(Build(Msg.Song, w =>
+            {
+                hash.Serialize(w);
+                w.Write(speed);
+                w.Write((int) noFail);
+            }), except: from);
+
+            JoinSong(SongContainer.SongsByHash[hash][0], speed);
+        }
+
+        // Opens the difficulty select for a song somebody else picked
+        private void JoinSong(SongEntry song, float speed)
+        {
+            _pendingSong = song;
+            _hostSpeed = speed;
 
             GlobalVariables.State = PersistentState.Default;
-            GlobalVariables.State.CurrentSong = _pendingSong;
+            GlobalVariables.State.CurrentSong = song;
             MenuManager.Instance.PushMenu(MenuManager.Menu.DifficultySelect);
-            ToastManager.ToastInformation($"LAN: host picked {_pendingSong.Name}, choose your instrument");
+            ToastManager.ToastInformation($"LAN: {_turnName} picked {song.Name}, choose your instrument");
+        }
+
+        // Host: recompute whose turn it is and tell everyone
+        private void UpdateTurn()
+        {
+            if (_turnOrder.Count == 0) return;
+            if (_turnIndex >= _turnOrder.Count) _turnIndex = 0;
+
+            int turnPeer = _turnOrder[_turnIndex];
+            _turnName = _names.TryGetValue(turnPeer, out var name) ? name : $"Player {turnPeer}";
+            string turnName = _turnName;
+            var noFail = SettingsManager.Settings.NoFail.Value;
+            Broadcast(Msg.Turn, w =>
+            {
+                w.Write(turnPeer);
+                w.Write(turnName);
+                w.Write((int) noFail);
+            });
+
+            SetTurn(turnPeer);
+        }
+
+        private void SetTurn(int turnPeer)
+        {
+            if (turnPeer == _turnPeer) return;
+
+            _turnPeer = turnPeer;
+            if (_peers.Count == 0) return;
+
+            if (turnPeer == _myId)
+                ToastManager.ToastSuccess("LAN: your turn to pick a song!");
+            else
+                ToastManager.ToastInformation($"LAN: {_turnName} is picking the song");
+        }
+
+        private static string LocalName()
+        {
+            return PlayerContainer.Players.FirstOrDefault(p => !p.SittingOut)?.Profile.Name ?? "Player";
         }
 
         #endregion
+
+        // Host: intersect every library and tell the clients
+        private void UpdateCommonSongs()
+        {
+            if (_libraries.Count == 0)
+            {
+                SetCommonSongs(null);
+                return;
+            }
+
+            var common = new HashSet<HashWrapper>(SongContainer.SongsByHash.Keys);
+            foreach (var library in _libraries.Values)
+            {
+                common.IntersectWith(library);
+            }
+
+            SetCommonSongs(common);
+            var list = common.ToList();
+            Broadcast(Msg.Common, w => WriteHashes(w, list));
+        }
+
+        private static void SetCommonSongs(HashSet<HashWrapper> common)
+        {
+            if (common == null && CommonSongs == null) return;
+
+            CommonSongs = common;
+            if (common != null)
+            {
+                ToastManager.ToastInformation($"LAN: {common.Count} songs in common");
+            }
+
+            // Re-filter the library if it's open
+            var library = FindFirstObjectByType<MusicLibraryMenu>();
+            if (library != null)
+            {
+                library.RefreshAndReselect();
+            }
+        }
 
         #region Session API (called by the game)
 
@@ -481,18 +678,31 @@ namespace YARG.Netplay
         public static void OnSongChosen()
         {
             var nm = Instance;
-            if (nm == null) return;
+            if (nm == null || nm._peers.Count == 0) return;
 
             ref var state = ref GlobalVariables.State;
-            if (nm._mode == NetplayMode.Host && nm._peers.Count > 0 &&
-                !state.IsPractice && !state.IsReplay && !state.PlayingAShow)
-            {
-                nm._framesByPeer.Clear();
-                nm._remotePlayers.Clear();
-                InSession = true;
+            if (state.IsPractice || state.IsReplay || state.PlayingAShow) return;
 
-                var song = state.CurrentSong;
-                float speed = state.SongSpeed;
+            var song = state.CurrentSong;
+            if (nm._pendingSong != null && song == nm._pendingSong)
+            {
+                // Joining a song somebody else picked
+                state.SongSpeed = nm._hostSpeed;
+                nm._pendingSong = null;
+                InSession = true;
+                return;
+            }
+
+            if (!nm.IsMyTurn) return; // Not our pick (blocked in the library), plays alone
+
+            nm._framesByPeer.Clear();
+            nm._remotePlayers.Clear();
+            nm._startReceived = false;
+            InSession = true;
+
+            float speed = state.SongSpeed;
+            if (nm._mode == NetplayMode.Host)
+            {
                 var noFail = SettingsManager.Settings.NoFail.Value;
                 nm.Broadcast(Msg.Song, w =>
                 {
@@ -501,14 +711,28 @@ namespace YARG.Netplay
                     w.Write((int) noFail);
                 });
             }
-            else if (nm._mode == NetplayMode.Client && nm._peers.Count > 0 &&
-                nm._pendingSong != null && state.CurrentSong == nm._pendingSong)
+            else
             {
-                state.SongSpeed = nm._hostSpeed;
-                nm._remotePlayers.Clear();
-                nm._pendingSong = null;
-                InSession = true;
+                nm.Send(nm._peers[0], Msg.PickSong, w =>
+                {
+                    song.Hash.Serialize(w);
+                    w.Write(speed);
+                });
             }
+        }
+
+        private bool IsMyTurn => _peers.Count == 0 || _turnPeer == -1 || _turnPeer == _myId;
+
+        /// <summary>
+        /// Called by the music library before opening a song; false (with a toast) when it is another PC's turn.
+        /// </summary>
+        public static bool CanPickSong()
+        {
+            var nm = Instance;
+            if (nm == null || nm.IsMyTurn) return true;
+
+            ToastManager.ToastWarning($"LAN: it's {nm._turnName}'s turn to pick the song");
+            return false;
         }
 
         /// <summary>
@@ -583,8 +807,16 @@ namespace YARG.Netplay
 
         public static void EndSession()
         {
+            bool wasInSession = InSession;
             InSession = false;
             if (Instance == null) return;
+
+            // A song was played together: next PC picks
+            if (wasInSession && Instance._mode == NetplayMode.Host && Instance._turnOrder.Count > 0)
+            {
+                Instance._turnIndex = (Instance._turnIndex + 1) % Instance._turnOrder.Count;
+                Instance.UpdateTurn();
+            }
 
             Instance._remotePlayers.Clear();
             Instance._framesByPeer.Clear();
@@ -620,6 +852,26 @@ namespace YARG.Netplay
         #endregion
 
         #region Serialization
+
+        private static void WriteHashes(BinaryWriter writer, List<HashWrapper> hashes)
+        {
+            writer.Write(hashes.Count);
+            foreach (var hash in hashes)
+            {
+                hash.Serialize(writer);
+            }
+        }
+
+        private static HashSet<HashWrapper> ReadHashes(BinaryReader reader)
+        {
+            int count = reader.ReadInt32();
+            var set = new HashSet<HashWrapper>(count);
+            for (int i = 0; i < count; i++)
+            {
+                set.Add(HashWrapper.Deserialize(reader.BaseStream));
+            }
+            return set;
+        }
 
         private static void WriteFrames(BinaryWriter writer, byte[][] frames)
         {
