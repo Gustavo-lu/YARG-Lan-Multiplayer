@@ -320,7 +320,7 @@ namespace YARG.Netplay
                 }
                 catch (Exception e) when (!token.IsCancellationRequested)
                 {
-                    YargLogger.LogFormatInfo("Netplay: peer {0} disconnected ({1})", peer.Id, e.Message);
+                    YargLogger.LogInfo($"Netplay: peer {peer.Id} disconnected ({e.Message})");
                 }
                 catch
                 {
@@ -365,7 +365,7 @@ namespace YARG.Netplay
             catch (Exception e)
             {
                 // The reader thread will notice and report the disconnect
-                YargLogger.LogFormatWarning("Netplay: send to peer {0} failed: {1}", peer.Id, e.Message);
+                YargLogger.LogWarning($"Netplay: send to peer {peer.Id} failed: {e.Message}");
                 peer.Tcp.Close();
             }
         }
