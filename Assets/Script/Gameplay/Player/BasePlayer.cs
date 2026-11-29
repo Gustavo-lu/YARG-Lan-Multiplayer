@@ -12,6 +12,7 @@ using YARG.Gameplay.HUD;
 using YARG.Helpers.Extensions;
 using YARG.Helpers.UI;
 using YARG.Input;
+using YARG.Netplay;
 using YARG.Playback;
 using YARG.Player;
 using YARG.Settings;
@@ -252,7 +253,12 @@ namespace YARG.Gameplay.Player
             // Video offset is already accounted for
             time += InputCalibration;
 
-            if (Player.IsReplay && GameManager.ReplayInfo != null)
+            if (Player.IsRemote)
+            {
+                time -= NetplayManager.REMOTE_INPUT_DELAY;
+            }
+
+            if (Player.IsReplay && (GameManager.ReplayInfo != null || Player.IsRemote))
             {
                 while (_replayInputIndex < ReplayInputs.Count)
                 {
@@ -363,6 +369,15 @@ namespace YARG.Gameplay.Player
 
             BaseEngine.QueueInput(ref input);
             OnInputQueued(input);
+            _replayInputs.Add(input);
+            NetplayManager.SendInput(this, input);
+        }
+
+        /// <summary>
+        /// Appends an input received from a LAN player; it is consumed in <see cref="UpdateInputs"/>.
+        /// </summary>
+        public void AddRemoteInput(GameInput input)
+        {
             _replayInputs.Add(input);
         }
 

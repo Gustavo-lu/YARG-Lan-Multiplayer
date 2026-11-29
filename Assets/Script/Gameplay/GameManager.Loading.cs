@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using YARG.Core;
@@ -15,6 +16,7 @@ using YARG.Menu;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
+using YARG.Netplay;
 using YARG.Playback;
 using YARG.Player;
 using YARG.Scores;
@@ -199,7 +201,16 @@ namespace YARG.Gameplay
                 Song.SongOffsetSeconds);
 
             // Spawn players
-            CreatePlayers();
+            CreatePlayers(YargPlayers);
+
+            if (NetplayManager.InSession)
+            {
+                context.SetLoadingText("Waiting for LAN players...");
+                var remotePlayers = await NetplayManager.ExchangePlayers(this, _players);
+                CreatePlayers(remotePlayers);
+                NetplayManager.RegisterRemotePlayers(_players.Where(p => p.Player.IsRemote));
+                YargPlayers = YargPlayers.Concat(remotePlayers).ToArray();
+            }
             YargLogger.LogFormatDebug("Calculating star cutoffs for {0} players", _players.Count);
             EngineManager.StarScoreThresholds = EngineManager.GetStarScoreCutoffs(_players.ConvertAll(p => p.BaseEngine.StarScoreThresholds));
             YargLogger.LogFormatDebug("Star score thresholds: {0}", string.Join(", ", EngineManager.StarScoreThresholds));
@@ -399,18 +410,19 @@ namespace YARG.Gameplay
             _songLoaded?.Invoke();
         }
 
-        private void CreatePlayers()
+        // Can be called again to append players (LAN players are spawned after the local ones)
+        private void CreatePlayers(IReadOnlyList<YargPlayer> yargPlayers)
         {
             try
             {
-                _players = new List<BasePlayer>();
+                _players ??= new List<BasePlayer>();
 
-                bool vocalTrackInitialized = false;
+                bool vocalTrackInitialized = _players.Any(p => p is VocalsPlayer);
 
-                int index = -1;
-                int highwayIndex = -1;
-                int vocalIndex = -1;
-                foreach (var player in YargPlayers)
+                int index = _players.Count - 1;
+                int highwayIndex = _players.Count(p => p is TrackPlayer) - (vocalTrackInitialized ? 0 : 1);
+                int vocalIndex = _players.Count(p => p is VocalsPlayer) - 1;
+                foreach (var player in yargPlayers)
                 {
                     player.IsScoreValid = true;
 
