@@ -920,7 +920,6 @@
             "Experimental": "Experimental"
         },
         "Header": {
-            "Netplay": "Multiplayer LAN",
             "Other": "Outros",
             "Display": "Tela",
             "Volume": "Volume",
@@ -1542,23 +1541,6 @@
             "DataStreamEnable": {
                 "Name": "Ativar transmissão de dados UDP",
                 "Description": "Permite o envio de pacotes de informações UDP na rede, para softwares como YALCY."
-            },
-            "NetplayModeSetting": {
-                "Name": "Modo LAN",
-                "Description": "Desligado: jogar sozinho. Host: outros PCs entram na sua sala e você escolhe as músicas. Cliente: entra no host pelo IP abaixo. Todos os PCs precisam ter as mesmas músicas.",
-                "Dropdown": {
-                    "Off": "Desligado",
-                    "Host": "Host",
-                    "Client": "Cliente"
-                }
-            },
-            "NetplayHostIP": {
-                "Name": "IP do host LAN",
-                "Description": "Endereço IP do PC host (usado só no modo Cliente)."
-            },
-            "NetplayPort": {
-                "Name": "Porta LAN",
-                "Description": "Porta TCP usada pelo host. Precisa ser igual em todos os PCs."
             },
             "RB3EEnabled": {
                 "Name": "Ativa a transmissão de dados do Kit de Palco RB3E",

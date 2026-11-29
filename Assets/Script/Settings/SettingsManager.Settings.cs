@@ -584,13 +584,7 @@ namespace YARG.Settings
 
             public ToggleSetting DataStreamEnable { get; } = new(false, DataStreamEnableCallback );
 
-            public DropdownSetting<NetplayMode> NetplayModeSetting { get; } =
-                new(NetplayMode.Off, _ => NetplayManager.ApplySettingsIfRunning())
-                {
-                    NetplayMode.Off,
-                    NetplayMode.Host,
-                    NetplayMode.Client
-                };
+            // LAN multiplayer (set from the main menu's LAN button, not shown in the settings menu)
             public IPv4Setting NetplayHostIP { get; } = new("192.168.0.2", _ => NetplayManager.ApplySettingsIfRunning());
             public IntSetting NetplayPort { get; } = new(7777, 1024, 65535, _ => NetplayManager.ApplySettingsIfRunning());
             public DropdownSetting<BandComboType> BandComboTypeSetting { get; } = new(BandComboType.Off)

@@ -238,10 +238,6 @@ namespace YARG.Settings
             // new MetadataTab("Experimental", icon: "Beaker", new ExperimentalPreviewBuilder())
             new MetadataTab("Experimental", icon: "Beaker", new CharacterPreviewBuilder())
             {
-                new HeaderMetadata("Netplay"),
-                nameof(Settings.NetplayModeSetting),
-                nameof(Settings.NetplayHostIP),
-                nameof(Settings.NetplayPort),
                 new HeaderMetadata("Other"),
                 nameof(Settings.BandComboTypeSetting),
                 nameof(Settings.CustomVocalsCharacter),
