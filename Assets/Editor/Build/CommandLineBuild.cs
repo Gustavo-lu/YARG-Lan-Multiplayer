@@ -8,12 +8,16 @@ using UnityEngine;
 namespace Editor.Build
 {
     /// <summary>
-    /// Entry point for build-windows.bat:
+    /// Entry points for build-windows.bat (and BuildLinux for a Linux build):
     /// Unity -batchmode -executeMethod Editor.Build.CommandLineBuild.BuildWindows -output path\YARG.exe
     /// </summary>
     public static class CommandLineBuild
     {
-        public static void BuildWindows()
+        public static void BuildWindows() => Build(BuildTarget.StandaloneWindows64, "Build/YARG-LAN/YARG.exe");
+
+        public static void BuildLinux() => Build(BuildTarget.StandaloneLinux64, "Build/YARG-LAN-Linux/YARG.x86_64");
+
+        private static void Build(BuildTarget target, string defaultOutput)
         {
             // This project has "build addressables with player" off, so do it first or the game has no assets
             AddressableAssetSettings.BuildPlayerContent(out var addressablesResult);
@@ -27,8 +31,8 @@ namespace Editor.Build
             var options = new BuildPlayerOptions
             {
                 scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray(),
-                locationPathName = GetArg("-output") ?? "Build/YARG-LAN/YARG.exe",
-                target = BuildTarget.StandaloneWindows64,
+                locationPathName = GetArg("-output") ?? defaultOutput,
+                target = target,
                 targetGroup = BuildTargetGroup.Standalone,
                 options = BuildOptions.None,
             };
