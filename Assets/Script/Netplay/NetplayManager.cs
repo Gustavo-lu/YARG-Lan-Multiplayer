@@ -63,6 +63,8 @@ namespace YARG.Netplay
             Common,   // host -> clients: songs everyone has
             Turn,     // host -> clients: whose turn it is to pick the song
             PickSong, // client -> host: the client whose turn it is picked a song
+            Restart,  // someone restarted the song: everyone restarts
+            Quit,     // someone quit the song: everyone quits
         }
 
         private class Peer
@@ -109,6 +111,7 @@ namespace YARG.Netplay
         private GameManager _gameManager;
         private bool        _applyingRemotePause;
         private bool        _settingsDirty = true;
+        private bool        _restarting; // the gameplay scene is reloading: keep the session
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void Create()
@@ -534,6 +537,33 @@ namespace YARG.Netplay
                     break;
                 }
 
+                case Msg.Restart:
+                case Msg.Quit:
+                    if (_mode == NetplayMode.Host)
+                    {
+                        Broadcast(Build(type, null), except: from);
+                    }
+
+                    if (InSession && GlobalVariables.Instance.CurrentScene == SceneIndex.Gameplay)
+                    {
+                        if (type == Msg.Restart)
+                        {
+                            PrepareRestart();
+                            GlobalVariables.Instance.LoadScene(SceneIndex.Gameplay);
+                        }
+                        else if (_gameManager != null)
+                        {
+                            _gameManager.ForceQuitSong();
+                        }
+                        else
+                        {
+                            // Still loading (waiting for the band)
+                            GlobalVariables.State = PersistentState.Default;
+                            GlobalVariables.Instance.LoadScene(SceneIndex.Menu);
+                        }
+                    }
+                    break;
+
                 case Msg.Pause:
                 {
                     if (_mode == NetplayMode.Host)
@@ -630,6 +660,8 @@ namespace YARG.Netplay
 
             GlobalVariables.State = PersistentState.Default;
             GlobalVariables.State.CurrentSong = song;
+            // An open dialog (e.g. the LAN menu) would make the difficulty select throw
+            if (DialogManager.Instance.IsDialogShowing) DialogManager.Instance.ClearDialog();
             MenuManager.Instance.PushMenu(MenuManager.Menu.DifficultySelect);
             ToastManager.ToastInformation($"LAN: {_turnName} picked {song.Name}, choose your instrument");
         }
@@ -847,8 +879,43 @@ namespace YARG.Netplay
             }
         }
 
+        /// <summary>Restarts the song on every PC. Call before reloading the gameplay scene.</summary>
+        public static void SendRestart()
+        {
+            var nm = Instance;
+            if (!InSession || nm == null) return;
+
+            nm.Broadcast(Msg.Restart, null);
+            nm.PrepareRestart();
+        }
+
+        /// <summary>Quits the song on every PC.</summary>
+        public static void SendQuit()
+        {
+            var nm = Instance;
+            if (!InSession || nm == null) return;
+
+            nm.Broadcast(Msg.Quit, null);
+        }
+
+        // Frames are cleared now, not when the old scene is destroyed, so a fast peer's new frames are not lost
+        private void PrepareRestart()
+        {
+            _restarting = true;
+            _remotePlayers.Clear();
+            _framesByPeer.Clear();
+            _startReceived = false;
+            _gameManager = null;
+        }
+
         public static void EndSession()
         {
+            if (Instance != null && Instance._restarting)
+            {
+                Instance._restarting = false;
+                return;
+            }
+
             bool wasInSession = InSession;
             InSession = false;
             if (Instance == null) return;

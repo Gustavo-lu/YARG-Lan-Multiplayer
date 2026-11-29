@@ -7,6 +7,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using YARG.Helpers.Extensions;
+using YARG.Netplay;
 using YARG.Song;
 
 namespace YARG.Gameplay.HUD
@@ -149,6 +150,7 @@ namespace YARG.Gameplay.HUD
 
         public void Quit()
         {
+            NetplayManager.SendQuit();
             GameManager.ForceQuitSong();
         }
 
@@ -161,6 +163,7 @@ namespace YARG.Gameplay.HUD
                 return;
             }
 
+            NetplayManager.SendRestart();
             GlobalVariables.Instance.LoadScene(SceneIndex.Gameplay);
         }
 
