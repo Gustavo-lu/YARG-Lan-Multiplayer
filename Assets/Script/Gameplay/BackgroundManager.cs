@@ -175,6 +175,16 @@ namespace YARG.Gameplay
 #endif
 
             using var result = VenueLoader.GetVenue(GameManager.Song, out _source);
+
+            // The band stage replaces the global/default venue; a song's own background still wins
+            if ((result == null || _source != VenueSource.Song) && LanStage.Spawn())
+            {
+                _type = BackgroundType.Yarground;
+                ShowVenue();
+                Destroy(_videoPlayer.targetCamera.gameObject);
+                return;
+            }
+
             if (result == null)
             {
                 return;

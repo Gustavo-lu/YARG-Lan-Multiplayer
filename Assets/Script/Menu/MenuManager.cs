@@ -73,6 +73,8 @@ namespace YARG.Menu
             }
         }
 
+        public Menu CurrentMenu => _openMenus.TryPeek(out var menu) ? menu : Menu.None;
+
         public MenuObject PushMenu(Menu menu, bool setActiveImmediate = true)
         {
             bool hideOther;

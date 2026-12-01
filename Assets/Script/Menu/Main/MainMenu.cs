@@ -9,6 +9,7 @@ using YARG.Menu.MusicLibrary;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
 using YARG.Menu.Settings;
+using YARG.Netplay;
 using YARG.Settings;
 
 namespace YARG.Menu.Main
@@ -19,6 +20,15 @@ namespace YARG.Menu.Main
 
         [SerializeField]
         private TextMeshProUGUI _versionText;
+
+        // In a LAN room Quickplay becomes "Return to Lobby" + how many players are choosing songs
+        private TextMeshProUGUI _quickplayText;
+        private TextMeshProUGUI _lanText;
+        private string          _quickplayLabel;
+        private Image           _lobbyIcon;
+        private TextMeshProUGUI _lobbyCount;
+        private bool            _shownInRoom;
+        private int             _shownCount = -1;
 
         private void Start()
         {
@@ -49,6 +59,7 @@ namespace YARG.Menu.Main
 
         private void OnEnable()
         {
+            _shownCount = -1; // refresh the Quickplay / Return to Lobby label
             // Set navigation scheme
             Navigator.Instance.PushScheme(new NavigationScheme(new()
             {
@@ -81,10 +92,13 @@ namespace YARG.Menu.Main
                 return;
             }
 
+            _quickplayText = quickplay.GetComponentInChildren<TextMeshProUGUI>(true);
+            _quickplayLabel = _quickplayText != null ? _quickplayText.text : null;
+
             var lan = Instantiate(quickplay, quickplay.transform.parent);
             lan.name = "LAN";
             lan.transform.SetSiblingIndex(quickplay.transform.GetSiblingIndex() + 1);
-            lan.ReplaceOnClickEvent(LanMenu.Show);
+            lan.ReplaceOnClickEvent(LanMenu.OnButton);
 
             if (lan.TryGetComponent<Button>(out var unityButton))
             {
@@ -94,10 +108,10 @@ namespace YARG.Menu.Main
                 }
             }
 
-            var text = lan.GetComponentInChildren<TextMeshProUGUI>(true);
-            if (text != null)
+            _lanText = lan.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (_lanText != null)
             {
-                text.text = "LAN";
+                _lanText.text = "LAN";
             }
 
             var group = quickplay.NavigationGroup;
@@ -105,6 +119,60 @@ namespace YARG.Menu.Main
             {
                 group.InsertNavigatable(group.IndexOf(quickplay) + 1, lan);
             }
+        }
+
+        private void Update()
+        {
+            if (_quickplayText == null) return;
+
+            bool inRoom = NetplayManager.InRoom;
+            int count = NetplayManager.PlayersInLibrary;
+            if (_lobbyCount != null) _lobbyCount.color = _quickplayText.color; // follows the selection highlight
+            if (inRoom == _shownInRoom && count == _shownCount) return;
+
+            _shownInRoom = inRoom;
+            _shownCount = count;
+            _quickplayText.text = inRoom ? "Return to Lobby" : _quickplayLabel;
+            if (_lanText != null) _lanText.text = inRoom ? "Exit Online" : "LAN";
+
+            if (inRoom && _lobbyCount == null)
+            {
+                _lobbyIcon = NetplayManager.AddIcon(_quickplayText.transform, NetplayManager.PersonIcon, 0);
+                var countObject = new GameObject("LobbyCount", typeof(RectTransform));
+                countObject.transform.SetParent(_quickplayText.transform, false);
+                _lobbyCount = countObject.AddComponent<TextMeshProUGUI>();
+                _lobbyCount.font = _quickplayText.font;
+                _lobbyCount.fontSharedMaterial = _quickplayText.fontSharedMaterial;
+                _lobbyCount.alignment = TextAlignmentOptions.MidlineLeft;
+                _lobbyCount.raycastTarget = false;
+            }
+
+            if (_lobbyCount == null) return;
+            if (_lobbyIcon != null) _lobbyIcon.gameObject.SetActive(inRoom);
+            _lobbyCount.gameObject.SetActive(inRoom);
+            if (!inRoom) return;
+
+            // Place the icon and the count right after the label
+            _quickplayText.ForceMeshUpdate();
+            var bounds = _quickplayText.textBounds;
+            float size = _quickplayText.fontSize;
+            float x = bounds.max.x + size * 0.5f;
+            if (_lobbyIcon != null)
+            {
+                var icon = _lobbyIcon.rectTransform;
+                icon.anchorMin = icon.anchorMax = new Vector2(0.5f, 0.5f);
+                icon.sizeDelta = new Vector2(size, size);
+                icon.localPosition = new Vector3(x + size / 2, bounds.center.y);
+                x += size * 1.25f;
+            }
+
+            var countRect = _lobbyCount.rectTransform;
+            countRect.anchorMin = countRect.anchorMax = new Vector2(0.5f, 0.5f);
+            countRect.pivot = new Vector2(0, 0.5f);
+            countRect.sizeDelta = new Vector2(size * 4, size * 1.5f);
+            countRect.localPosition = new Vector3(x, bounds.center.y);
+            _lobbyCount.fontSize = size;
+            _lobbyCount.text = _lobbyIcon != null ? count.ToString() : $"({count} choosing songs)";
         }
 
         public void QuickPlay()

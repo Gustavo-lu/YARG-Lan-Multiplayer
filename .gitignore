@@ -126,3 +126,7 @@ reload_lock~.meta
 
 # Unity crash dumps
 mono_crash.mem.*.blob
+
+# LAN band stage: copyrighted models, never commit
+/[Aa]ssets/LanStage/
+/[Aa]ssets/LanStage.meta

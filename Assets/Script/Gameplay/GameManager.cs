@@ -399,7 +399,7 @@ namespace YARG.Gameplay
                 {
                     _pauseMenu.PushMenu(PauseMenuManager.Menu.PracticePause);
                 }
-                else if (GlobalVariables.State.PlayingAShow)
+                else if (GlobalVariables.State.PlayingAShow || NetplayManager.HasNextSong)
                 {
                     _pauseMenu.PushMenu(PauseMenuManager.Menu.SetlistPause);
                 }

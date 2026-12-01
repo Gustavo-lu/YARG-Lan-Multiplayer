@@ -264,7 +264,10 @@ namespace YARG.Gameplay.Player
 
             if (Player.IsRemote)
             {
-                time -= NetplayManager.REMOTE_INPUT_DELAY;
+                // Never judge past what the owner's PC has played: a late input would become a miss here
+                // while it was a hit there, and the band would fail on one PC only
+                if (!NetplayManager.TryGetPeerClock(Player.NetPeer, out double peerTime)) return;
+                time = System.Math.Min(time - NetplayManager.REMOTE_INPUT_DELAY, peerTime + InputCalibration);
             }
 
             if (Player.IsReplay && (GameManager.ReplayInfo != null || Player.IsRemote))

@@ -30,6 +30,16 @@ MonoBehaviour:
     m_ReadOnly: 0
     m_SerializedLabels: []
     FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: d61b57863fe4fc742a1234c2896ca0cd
+    m_Address: AssortedIcons
+    m_ReadOnly: 0
+    m_SerializedLabels: []
+    FlaggedDuringContentUpdateRestriction: 0
+  - m_GUID: 6c06aca89bc095245ba69514188d3fce
+    m_Address: ProfileGeneric
+    m_ReadOnly: 0
+    m_SerializedLabels: []
+    FlaggedDuringContentUpdateRestriction: 0
   - m_GUID: 12e5f769dd812a2418ee2365934e5343
     m_Address: NoInstrumentIcons
     m_ReadOnly: 0
