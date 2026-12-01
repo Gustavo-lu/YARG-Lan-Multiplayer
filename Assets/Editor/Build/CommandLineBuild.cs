@@ -23,6 +23,14 @@ namespace Editor.Build
             // -scriptsOnly patches the code of an existing build (much faster, assets untouched)
             bool scriptsOnly = Array.IndexOf(Environment.GetCommandLineArgs(), "-scriptsOnly") >= 0;
 
+            // Addressables build for the ACTIVE target: without this switch the bundles (and their shaders) are the other OS's
+            if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Standalone, target))
+            {
+                Debug.LogError($"Could not switch the active build target to {target}");
+                EditorApplication.Exit(1);
+                return;
+            }
+
             // This project has "build addressables with player" off, so do it first or the game has no assets
             var addressablesResult = new AddressablesPlayerBuildResult();
             if (!scriptsOnly) AddressableAssetSettings.BuildPlayerContent(out addressablesResult);
