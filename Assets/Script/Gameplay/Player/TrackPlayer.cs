@@ -249,6 +249,9 @@ namespace YARG.Gameplay.Player
                 Engine.SetSpeed(GameManager.SongSpeed);
             }
 
+            // Arcade feel: 10% more lenient hit window than the preset (judging only, note visuals untouched)
+            Engine.BaseParameters.HitWindow.Scale *= 1.1;
+
             GameManager.BeatEventHandler.Audio.Subscribe(MetronomeTick, BeatEventType.Measure);
             GameManager.BeatEventHandler.Audio.Subscribe(MetronomeTock, BeatEventType.QuarterNote);
             GameManager.BeatEventHandler.Visual.Subscribe(SunburstEffects.PulseSunburst, BeatEventType.StrongBeat);

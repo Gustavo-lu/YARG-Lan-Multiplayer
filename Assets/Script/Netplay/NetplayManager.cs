@@ -4,11 +4,16 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.AddressableAssets;
+using UnityEngine.Events;
+using UnityEngine.UI;
 using YARG.Core.Input;
 using YARG.Core.IO;
 using YARG.Core.Logging;
@@ -18,6 +23,9 @@ using YARG.Gameplay;
 using YARG.Gameplay.HUD;
 using YARG.Gameplay.Player;
 using YARG.Menu;
+using YARG.Menu.Data;
+using YARG.Menu.Dialogs;
+using YARG.Menu.Main;
 using YARG.Menu.MusicLibrary;
 using YARG.Menu.Persistent;
 using YARG.Player;
@@ -34,7 +42,7 @@ namespace YARG.Netplay
     }
 
     /// <summary>
-    /// LAN multiplayer. The host picks the song; every PC then simulates the whole band:
+    /// LAN multiplayer. Everyone builds a shared setlist, the host plays it song by song; every PC simulates the whole band:
     /// remote players are replay-style players whose inputs arrive over TCP, so the engines
     /// (and therefore band happiness / failing) stay deterministic on every machine.
     /// Star topology: clients talk only to the host, the host relays.
@@ -46,6 +54,8 @@ namespace YARG.Netplay
 
         private const float HOST_WAIT_TIMEOUT = 120f;
         private const int   MAX_MESSAGE_SIZE  = 16 * 1024 * 1024;
+        private const string BEACON           = "YARGLAN1"; // host -> UDP broadcast, so clients find the room without typing an IP
+        private const float  HOST_SEEN_TIMEOUT = 5f;
 
         private enum Msg : byte
         {
@@ -59,12 +69,19 @@ namespace YARG.Netplay
             Start,
             Input,
             Pause,
-            Library,  // client -> host: player name + every song hash the client has
+            Library,  // client -> host: every song hash the client has
             Common,   // host -> clients: songs everyone has
-            Turn,     // host -> clients: whose turn it is to pick the song
-            PickSong, // client -> host: the client whose turn it is picked a song
             Restart,  // someone restarted the song: everyone restarts
-            Quit,     // someone quit the song: everyone quits
+            Quit,     // someone left the song (difficulty select, loading or gameplay): everyone leaves it
+            Setlist,       // host -> clients: playing flag + the songs still to play, in order
+            SetlistAdd,    // client -> host
+            SetlistRemove, // client -> host
+            SetlistStart,  // client -> host
+            Presence,      // client -> host: whether this PC is choosing songs (music library / difficulty select)
+            LibraryCount,  // host -> clients: how many PCs are choosing songs
+            SetlistAdded,  // host -> clients: who added which song (a notification, the modal only opens for the adder)
+            Next,          // someone skipped to the next song: everyone leaves it, the playlist goes on
+            Clock,         // every frame in gameplay: this PC's input time, so remote engines never judge notes whose inputs have not arrived
         }
 
         private class Peer
@@ -86,6 +103,11 @@ namespace YARG.Netplay
         public static bool IsSongAllowed(SongEntry song) => CommonSongs == null || CommonSongs.Contains(song.Hash);
 
         private readonly ConcurrentQueue<(Peer From, Msg Type, byte[] Data)> _inbox = new();
+        private readonly ConcurrentQueue<(string Ip, string Name)> _beacons = new();
+        private readonly Dictionary<string, (string Name, float Seen)> _hosts = new();
+
+        /// <summary>Raised when a room shows up on the network.</summary>
+        public static event Action HostsChanged;
         private readonly List<Peer> _peers = new(); // host: its clients, client: only the host
 
         private NetplayMode             _mode;
@@ -97,17 +119,30 @@ namespace YARG.Netplay
         // Session state
         private readonly Dictionary<int, HashSet<HashWrapper>> _libraries = new(); // host only
 
-        // Song picking rotates between PCs: host first, then clients in the order they joined
-        private readonly List<int>              _turnOrder = new(); // host only
-        private readonly Dictionary<int, string> _names    = new(); // host only
-        private int    _turnIndex;
-        private int    _turnPeer = -1;
-        private string _turnName;
+        // The songs still to play (the host owns it, clients get copies)
+        private List<HashWrapper> _setlist = new();
+        private bool              _setlistPlaying;
+        private ListDialog        _setlistDialog;
+        private bool              _showSetlist;
+        private bool              _openSetlistOnUpdate; // this PC added a song: open the modal when the new setlist arrives
+        private SongEntry         _queuedSong;    // announced, joined once this PC is back in the music library
+        private float             _joinNotBefore;
+        private SceneIndex        _lastScene;
+        private bool              _goToMainMenu;  // the host closed the room
+
+        private readonly Dictionary<int, bool> _inLibrary = new(); // host only
+        private bool _myInLibrary;
+        private bool _presenceDirty;
+
+        /// <summary>How many PCs in the room are in the music library or difficulty select.</summary>
+        public static int PlayersInLibrary { get; private set; }
+
+        public static bool InRoom => Mode != NetplayMode.Off;
         private readonly Dictionary<int, byte[][]>               _framesByPeer = new();
         private readonly Dictionary<(int, int), BasePlayer> _remotePlayers = new();
+        private readonly Dictionary<int, double>            _peerClocks = new();
         private bool        _startReceived;
-        private SongEntry   _pendingSong;
-        private float       _hostSpeed = 1f;
+        private SongEntry   _pendingSong;   // in the difficulty select for this song
         private GameManager _gameManager;
         private bool        _applyingRemotePause;
         private bool        _settingsDirty = true;
@@ -141,13 +176,19 @@ namespace YARG.Netplay
         /// <summary>This PC's LAN IPv4 addresses, for the other players to type in.</summary>
         public static string LocalAddresses()
         {
-            var addresses = new List<string>();
+            var addresses = LocalIPv4().Select(u => u.Address.ToString()).ToList();
+            return addresses.Count > 0 ? string.Join(", ", addresses) : "unknown";
+        }
+
+        private static List<UnicastIPAddressInformation> LocalIPv4()
+        {
+            var addresses = new List<UnicastIPAddressInformation>();
             try
             {
-                foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
                 {
-                    if (nic.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
-                        nic.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                    if (nic.OperationalStatus != OperationalStatus.Up ||
+                        nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
                     {
                         continue;
                     }
@@ -156,7 +197,7 @@ namespace YARG.Netplay
                     {
                         if (unicast.Address.AddressFamily == AddressFamily.InterNetwork)
                         {
-                            addresses.Add(unicast.Address.ToString());
+                            addresses.Add(unicast);
                         }
                     }
                 }
@@ -166,8 +207,13 @@ namespace YARG.Netplay
                 YargLogger.LogException(e, "Netplay: failed to list network interfaces");
             }
 
-            return addresses.Count > 0 ? string.Join(", ", addresses) : "unknown";
+            return addresses;
         }
+
+        /// <summary>Rooms heard on the network in the last few seconds.</summary>
+        public static List<(string Ip, string Name)> FoundHosts => Instance == null ? new() : Instance._hosts
+            .Where(h => Time.realtimeSinceStartup - h.Value.Seen < HOST_SEEN_TIMEOUT)
+            .Select(h => (h.Key, h.Value.Name)).ToList();
 
         /// <summary>Called when any netplay setting changes (also once for each of them on settings load).</summary>
         public static void ApplySettingsIfRunning()
@@ -186,16 +232,10 @@ namespace YARG.Netplay
             _cancel = new CancellationTokenSource();
             var token = _cancel.Token;
 
-            _turnOrder.Clear();
-            _names.Clear();
-            _turnIndex = 0;
-            _turnPeer = -1;
-
             if (_mode == NetplayMode.Host)
             {
                 _myId = 0;
                 _nextPeerId = 0;
-                _turnOrder.Add(_myId);
                 try
                 {
                     _listener = new TcpListener(IPAddress.Any, port);
@@ -211,11 +251,17 @@ namespace YARG.Netplay
 
                 ToastManager.ToastInformation($"LAN: room open, friends join with IP {LocalAddresses()}");
                 Task.Run(() => AcceptLoop(_listener, token));
+                string beacon = $"{BEACON}\n{LocalName()}";
+                Task.Run(() => BeaconLoop(beacon, port, token));
             }
             else if (_mode == NetplayMode.Client)
             {
                 _myId = -1; // assigned by the host's Welcome
                 Task.Run(() => ConnectLoop(settings.NetplayHostIP.Value, port, token));
+            }
+            else
+            {
+                Task.Run(() => ListenBeacons(port, token));
             }
         }
 
@@ -235,7 +281,11 @@ namespace YARG.Netplay
             while (_inbox.TryDequeue(out _)) { }
 
             _libraries.Clear();
+            _inLibrary.Clear();
+            PlayersInLibrary = 0;
+            _presenceDirty = true;
             SetCommonSongs(null);
+            ClearSetlist();
             EndSession();
         }
 
@@ -338,6 +388,70 @@ namespace YARG.Netplay
             });
         }
 
+        private static async Task BeaconLoop(string text, int port, CancellationToken token)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text);
+            using var udp = new UdpClient { EnableBroadcast = true };
+            while (!token.IsCancellationRequested)
+            {
+                // The global broadcast alone can leave on the wrong network card, so also each subnet's own
+                var targets = new HashSet<IPAddress> { IPAddress.Broadcast };
+                foreach (var unicast in LocalIPv4())
+                {
+                    try
+                    {
+                        var ip = unicast.Address.GetAddressBytes();
+                        var mask = unicast.IPv4Mask.GetAddressBytes();
+                        for (int i = 0; i < 4; i++) ip[i] |= (byte) ~mask[i];
+                        targets.Add(new IPAddress(ip));
+                    }
+                    catch
+                    {
+                        // No mask for this interface
+                    }
+                }
+
+                foreach (var target in targets)
+                {
+                    try { await udp.SendAsync(bytes, bytes.Length, new IPEndPoint(target, port)); }
+                    catch { /* interface went away */ }
+                }
+
+                try { await Task.Delay(1000, token); } catch { return; }
+            }
+        }
+
+        private async Task ListenBeacons(int port, CancellationToken token)
+        {
+            var udp = new UdpClient();
+            try
+            {
+                udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                udp.Client.Bind(new IPEndPoint(IPAddress.Any, port));
+            }
+            catch (Exception e)
+            {
+                YargLogger.LogWarning($"Netplay: can't listen for rooms on UDP {port}: {e.Message}");
+                udp.Close();
+                return;
+            }
+
+            using (token.Register(() => udp.Close()))
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    UdpReceiveResult result;
+                    try { result = await udp.ReceiveAsync(); } catch { return; }
+
+                    var parts = Encoding.UTF8.GetString(result.Buffer).Split('\n');
+                    if (parts.Length >= 2 && parts[0] == BEACON)
+                    {
+                        _beacons.Enqueue((result.RemoteEndPoint.Address.ToString(), parts[1]));
+                    }
+                }
+            }
+        }
+
         #endregion
 
         #region Sending
@@ -397,6 +511,27 @@ namespace YARG.Netplay
                 ApplySettings();
             }
 
+            while (_beacons.TryDequeue(out var beacon))
+            {
+                bool isNew = !_hosts.TryGetValue(beacon.Ip, out var known) ||
+                    Time.realtimeSinceStartup - known.Seen >= HOST_SEEN_TIMEOUT;
+                _hosts[beacon.Ip] = (beacon.Name, Time.realtimeSinceStartup);
+                if (isNew) HostsChanged?.Invoke();
+            }
+
+            var scene = GlobalVariables.Instance.CurrentScene;
+            if (scene != _lastScene)
+            {
+                // Let the menu finish opening before pushing the difficulty select on it
+                _lastScene = scene;
+                _joinNotBefore = Time.realtimeSinceStartup + 1f;
+            }
+
+            if (_queuedSong != null) TryJoinQueuedSong();
+            if (_goToMainMenu) TryGoToMainMenu();
+            UpdatePresence();
+            if (_showSetlist && Time.realtimeSinceStartup >= _joinNotBefore && ShowSetlist()) _showSetlist = false;
+
             while (_inbox.TryDequeue(out var message))
             {
                 try
@@ -422,12 +557,13 @@ namespace YARG.Netplay
                     {
                         Send(from, Msg.Welcome, w => w.Write(from.Id));
                         ToastManager.ToastSuccess($"LAN: player {from.Id} connected ({_peers.Count} total)");
-                        _turnOrder.Add(from.Id);
-                        UpdateTurn();
+                        int count = PlayersInLibrary;
+                        Send(from, Msg.LibraryCount, w => w.Write(count));
                     }
                     else
                     {
                         ToastManager.ToastSuccess("LAN: connected to host");
+                        _presenceDirty = true;
                     }
                     break;
 
@@ -442,17 +578,22 @@ namespace YARG.Netplay
                     if (_mode == NetplayMode.Host)
                     {
                         _libraries.Remove(from.Id);
+                        _inLibrary.Remove(from.Id);
                         UpdateCommonSongs();
-
-                        int turnPos = _turnOrder.IndexOf(from.Id);
-                        _turnOrder.Remove(from.Id);
-                        if (turnPos >= 0 && turnPos < _turnIndex) _turnIndex--;
-                        UpdateTurn();
+                        UpdateLibraryCount();
                     }
                     else
                     {
-                        SetCommonSongs(null);
-                        _turnPeer = -1;
+                        // The host left: the room is gone for everyone, back to the main menu
+                        SetMode(NetplayMode.Off);
+                        _goToMainMenu = true;
+                        ToastManager.ToastWarning("LAN: the host closed the room");
+                        if (InSession && GlobalVariables.Instance.CurrentScene == SceneIndex.Gameplay ||
+                            GlobalVariables.Instance.CurrentScene == SceneIndex.Score)
+                        {
+                            GlobalVariables.State = PersistentState.Default;
+                            GlobalVariables.Instance.LoadScene(SceneIndex.Menu);
+                        }
                     }
                     break;
 
@@ -460,49 +601,67 @@ namespace YARG.Netplay
                 {
                     _myId = reader.ReadInt32();
                     var hashes = SongContainer.SongsByHash.Keys.ToList();
-                    string name = LocalName();
-                    Send(from, Msg.Library, w =>
-                    {
-                        w.Write(name);
-                        WriteHashes(w, hashes);
-                    });
+                    Send(from, Msg.Library, w => WriteHashes(w, hashes));
                     break;
                 }
 
                 case Msg.Library:
                     if (_mode == NetplayMode.Host)
                     {
-                        _names[from.Id] = reader.ReadString();
-                        _libraries[from.Id] = ReadHashes(reader);
+                        _libraries[from.Id] = new HashSet<HashWrapper>(ReadHashes(reader));
                         UpdateCommonSongs();
-                        UpdateTurn(); // the name is known now
+                        BroadcastSetlist(); // the new player gets the current setlist
                     }
                     break;
 
                 case Msg.Common:
-                    SetCommonSongs(ReadHashes(reader));
+                    SetCommonSongs(new HashSet<HashWrapper>(ReadHashes(reader)));
                     break;
 
-                case Msg.Turn:
+                case Msg.Setlist:
+                    _setlistPlaying = reader.ReadBoolean();
+                    _setlist = ReadHashes(reader);
+                    OnSetlistChanged();
+                    break;
+
+                case Msg.SetlistAdd:
+                case Msg.SetlistRemove:
+                case Msg.SetlistStart:
+                    if (_mode == NetplayMode.Host)
+                    {
+                        var hash = type == Msg.SetlistStart ? default : HashWrapper.Deserialize(reader.BaseStream);
+                        string nick = type == Msg.SetlistAdd ? reader.ReadString() : null;
+                        EditSetlist(type, hash, from.Id, nick);
+                    }
+                    break;
+
+                case Msg.SetlistAdded:
                 {
-                    int turnPeer = reader.ReadInt32();
-                    _turnName = reader.ReadString();
-                    SettingsManager.Settings.NoFail.Value = (NoFailMode) reader.ReadInt32();
-                    SetTurn(turnPeer);
+                    int adder = reader.ReadInt32();
+                    string nick = reader.ReadString();
+                    ToastAdded(adder, nick, HashWrapper.Deserialize(reader.BaseStream));
                     break;
                 }
 
-                case Msg.PickSong:
-                    OnPickSongMessage(from, reader, data);
+                case Msg.Song:
+                    OnSongMessage(from, reader);
                     break;
 
-                case Msg.Song:
-                    OnSongMessage(reader);
+                case Msg.Presence:
+                    if (_mode == NetplayMode.Host)
+                    {
+                        _inLibrary[from.Id] = reader.ReadBoolean();
+                        UpdateLibraryCount();
+                    }
+                    break;
+
+                case Msg.LibraryCount:
+                    PlayersInLibrary = reader.ReadInt32();
                     break;
 
                 case Msg.Frames:
-                    // Accepted while the host is still choosing its instrument for a client's pick
-                    if (_mode == NetplayMode.Host && (InSession || _pendingSong != null))
+                    // Accepted while the host is still on the score screen or choosing its instrument
+                    if (_mode == NetplayMode.Host && (InSession || _pendingSong != null || _queuedSong != null))
                     {
                         _framesByPeer[from.Id] = ReadFrames(reader);
                     }
@@ -537,6 +696,26 @@ namespace YARG.Netplay
                     break;
                 }
 
+                case Msg.Clock:
+                {
+                    if (_mode == NetplayMode.Host)
+                    {
+                        Broadcast(Build(Msg.Clock, w => w.Write(data)), except: from);
+                    }
+
+                    _peerClocks[reader.ReadInt32()] = reader.ReadDouble();
+                    break;
+                }
+
+                case Msg.Next:
+                    if (_mode == NetplayMode.Host)
+                    {
+                        Broadcast(Build(Msg.Next, null), except: from);
+                    }
+
+                    LeaveForNextSong();
+                    break;
+
                 case Msg.Restart:
                 case Msg.Quit:
                     if (_mode == NetplayMode.Host)
@@ -544,24 +723,33 @@ namespace YARG.Netplay
                         Broadcast(Build(type, null), except: from);
                     }
 
-                    if (InSession && GlobalVariables.Instance.CurrentScene == SceneIndex.Gameplay)
+                    bool inGameplay = InSession && GlobalVariables.Instance.CurrentScene == SceneIndex.Gameplay;
+                    if (type == Msg.Restart)
                     {
-                        if (type == Msg.Restart)
+                        if (inGameplay)
                         {
                             PrepareRestart();
                             GlobalVariables.Instance.LoadScene(SceneIndex.Gameplay);
                         }
-                        else if (_gameManager != null)
-                        {
-                            _gameManager.ForceQuitSong();
-                        }
-                        else
-                        {
-                            // Still loading (waiting for the band)
-                            GlobalVariables.State = PersistentState.Default;
-                            GlobalVariables.Instance.LoadScene(SceneIndex.Menu);
-                        }
+                        break;
                     }
+
+                    bool choosing = _pendingSong != null;
+                    bool hadSong = choosing || _queuedSong != null || InSession;
+                    OnSongCancelled();
+                    if (choosing && MenuManager.Instance != null &&
+                        MenuManager.Instance.CurrentMenu == MenuManager.Menu.DifficultySelect)
+                    {
+                        MenuManager.Instance.PopMenu();
+                    }
+                    else if (inGameplay)
+                    {
+                        // Also while still loading (waiting for the band)
+                        GlobalVariables.State = PersistentState.Default;
+                        GlobalVariables.Instance.LoadScene(SceneIndex.Menu);
+                    }
+
+                    if (hadSong) ToastManager.ToastWarning("LAN: someone left the song, playlist stopped");
                     break;
 
                 case Msg.Pause:
@@ -592,10 +780,9 @@ namespace YARG.Netplay
             }
         }
 
-        private void OnSongMessage(BinaryReader reader)
+        private void OnSongMessage(Peer from, BinaryReader reader)
         {
             var hash = HashWrapper.Deserialize(reader.BaseStream);
-            float speed = reader.ReadSingle();
             var noFail = (NoFailMode) reader.ReadInt32();
 
             _framesByPeer.Clear();
@@ -603,105 +790,134 @@ namespace YARG.Netplay
 
             if (!SongContainer.SongsByHash.TryGetValue(hash, out var songs))
             {
-                ToastManager.ToastError("LAN: the host picked a song you don't have");
-                return;
-            }
-
-            if (GlobalVariables.Instance.CurrentScene != SceneIndex.Menu || MenuManager.Instance == null)
-            {
-                ToastManager.ToastWarning("LAN: the host started a song, go back to the menu to join");
+                // Can't happen with the common song filter, but never leave the band waiting
+                ToastManager.ToastError("LAN: the next song is one you don't have");
+                Send(from, Msg.Quit, null);
                 return;
             }
 
             // The fail rules must match on every PC or the band would fail on one machine only
             SettingsManager.Settings.NoFail.Value = noFail;
-            JoinSong(songs[0], speed);
+            _queuedSong = songs[0];
+            ToastManager.ToastInformation($"LAN: next song: {songs[0].Name}");
         }
 
-        // Host: the client whose turn it is picked a song (it already chose its instrument)
-        private void OnPickSongMessage(Peer from, BinaryReader reader, byte[] data)
+        // Opens the difficulty select once this PC is back in the music library (it may still be on the score screen)
+        private void TryJoinQueuedSong()
         {
-            if (_mode != NetplayMode.Host) return;
-
-            var hash = HashWrapper.Deserialize(reader.BaseStream);
-            float speed = reader.ReadSingle();
-
-            bool canJoin = from.Id == _turnPeer && !InSession && _pendingSong == null &&
-                GlobalVariables.Instance.CurrentScene == SceneIndex.Menu && MenuManager.Instance != null &&
-                SongContainer.SongsByHash.ContainsKey(hash);
-            if (!canJoin)
+            var menus = MenuManager.Instance;
+            if (GlobalVariables.Instance.CurrentScene != SceneIndex.Menu || menus == null ||
+                Time.realtimeSinceStartup < _joinNotBefore)
             {
-                // shortcut: the picker then plays alone (empty band); a proper "rejected" reply could send it back to the menu
-                ToastManager.ToastWarning($"LAN: {_turnName} picked a song, go back to the music library to join");
-                Send(from, Msg.Start, w => w.Write(0));
                 return;
             }
 
-            _framesByPeer.Clear();
-            _remotePlayers.Clear();
-
-            // Everyone else gets the usual song announcement with the host's fail rules
-            var noFail = SettingsManager.Settings.NoFail.Value;
-            Broadcast(Build(Msg.Song, w =>
+            if (menus.CurrentMenu == MenuManager.Menu.MainMenu)
             {
-                hash.Serialize(w);
-                w.Write(speed);
-                w.Write((int) noFail);
-            }), except: from);
+                OpenLibrary();
+                _joinNotBefore = Time.realtimeSinceStartup + 0.5f;
+                return;
+            }
 
-            JoinSong(SongContainer.SongsByHash[hash][0], speed);
+            // Somewhere else (e.g. profiles): join when they come back
+            if (menus.CurrentMenu != MenuManager.Menu.MusicLibrary) return;
+
+            var song = _queuedSong;
+            _queuedSong = null;
+            JoinSong(song);
         }
 
-        // Opens the difficulty select for a song somebody else picked
-        private void JoinSong(SongEntry song, float speed)
+        private void JoinSong(SongEntry song)
         {
             _pendingSong = song;
-            _hostSpeed = speed;
 
             GlobalVariables.State = PersistentState.Default;
             GlobalVariables.State.CurrentSong = song;
-            // An open dialog (e.g. the LAN menu) would make the difficulty select throw
+            // An open dialog (e.g. the setlist) would make the difficulty select throw
             if (DialogManager.Instance.IsDialogShowing) DialogManager.Instance.ClearDialog();
             MenuManager.Instance.PushMenu(MenuManager.Menu.DifficultySelect);
-            ToastManager.ToastInformation($"LAN: {_turnName} picked {song.Name}, choose your instrument");
+
+            string next = SongName(_setlist.FirstOrDefault());
+            ToastManager.ToastInformation($"LAN: {song.Name}, choose your instrument" +
+                (next != null ? $" (next: {next})" : ""));
         }
 
-        // Host: recompute whose turn it is and tell everyone
-        private void UpdateTurn()
+        private void TryGoToMainMenu()
         {
-            if (_turnOrder.Count == 0) return;
-            if (_turnIndex >= _turnOrder.Count) _turnIndex = 0;
-
-            int turnPeer = _turnOrder[_turnIndex];
-            _turnName = _names.TryGetValue(turnPeer, out var name) ? name : $"Player {turnPeer}";
-            string turnName = _turnName;
-            var noFail = SettingsManager.Settings.NoFail.Value;
-            Broadcast(Msg.Turn, w =>
+            var menus = MenuManager.Instance;
+            if (GlobalVariables.Instance.CurrentScene != SceneIndex.Menu || menus == null ||
+                Time.realtimeSinceStartup < _joinNotBefore)
             {
-                w.Write(turnPeer);
-                w.Write(turnName);
-                w.Write((int) noFail);
-            });
+                return;
+            }
 
-            SetTurn(turnPeer);
+            _goToMainMenu = false;
+            if (DialogManager.Instance.IsDialogShowing) DialogManager.Instance.ClearDialog();
+            while (menus.CurrentMenu is not (MenuManager.Menu.MainMenu or MenuManager.Menu.None))
+            {
+                menus.PopMenu();
+            }
         }
 
-        private void SetTurn(int turnPeer)
+        private void UpdatePresence()
         {
-            if (turnPeer == _turnPeer) return;
+            bool inLibrary = _peers.Count > 0 && GlobalVariables.Instance.CurrentScene == SceneIndex.Menu &&
+                MenuManager.Instance != null && MenuManager.Instance.CurrentMenu is
+                    MenuManager.Menu.MusicLibrary or MenuManager.Menu.DifficultySelect;
+            if (inLibrary == _myInLibrary && !_presenceDirty) return;
 
-            _turnPeer = turnPeer;
-            if (_peers.Count == 0) return;
+            _myInLibrary = inLibrary;
+            _presenceDirty = false;
+            if (_mode == NetplayMode.Host)
+                UpdateLibraryCount();
+            else if (_mode == NetplayMode.Client && _peers.Count > 0)
+                Send(_peers[0], Msg.Presence, w => w.Write(inLibrary));
+        }
 
-            if (turnPeer == _myId)
-                ToastManager.ToastSuccess("LAN: your turn to pick a song!");
-            else
-                ToastManager.ToastInformation($"LAN: {_turnName} is picking the song");
+        // Host: count the PCs choosing songs and tell everyone
+        private void UpdateLibraryCount()
+        {
+            int count = (_myInLibrary ? 1 : 0) + _inLibrary.Values.Count(v => v);
+            if (count == PlayersInLibrary) return;
+
+            PlayersInLibrary = count;
+            Broadcast(Msg.LibraryCount, w => w.Write(count));
+        }
+
+        /// <summary>Opens the music library from the main menu (no-op anywhere else).</summary>
+        public static void OpenLibrary()
+        {
+            if (MenuManager.Instance == null || MenuManager.Instance.CurrentMenu != MenuManager.Menu.MainMenu) return;
+
+            if (DialogManager.Instance.IsDialogShowing) DialogManager.Instance.ClearDialog();
+            FindFirstObjectByType<MainMenu>()?.QuickPlay();
+        }
+
+        private static string SongName(HashWrapper hash)
+        {
+            return SongContainer.SongsByHash.TryGetValue(hash, out var songs) ? songs[0].Name : null;
         }
 
         private static string LocalName()
         {
-            return PlayerContainer.Players.FirstOrDefault(p => !p.SittingOut)?.Profile.Name ?? "Player";
+            return Nickname ?? PlayerContainer.Players.FirstOrDefault(p => !p.SittingOut)?.Profile.Name ?? "Player";
+        }
+
+        private const string NICKNAME_PREF = "LanNickname";
+
+        /// <summary>The name other players see (saved between sessions), or null if never set.</summary>
+        public static string Nickname
+        {
+            get
+            {
+                string nick = PlayerPrefs.GetString(NICKNAME_PREF, "").Trim();
+                return nick.Length > 0 ? nick : null;
+            }
+            set
+            {
+                PlayerPrefs.SetString(NICKNAME_PREF, value?.Trim() ?? "");
+                PlayerPrefs.Save();
+            }
         }
 
         #endregion
@@ -724,7 +940,283 @@ namespace YARG.Netplay
             SetCommonSongs(common);
             var list = common.ToList();
             Broadcast(Msg.Common, w => WriteHashes(w, list));
+
+            // A new player may lack songs already in the setlist
+            if (_setlist.RemoveAll(h => !common.Contains(h)) > 0) BroadcastSetlist();
         }
+
+        #region Setlist
+
+        /// <summary>
+        /// Called by the music library when a song is clicked. In a LAN room it adds the song
+        /// to the shared setlist (true) instead of playing it alone (false).
+        /// </summary>
+        public static bool AddToSetlist(SongEntry song)
+        {
+            var nm = Instance;
+            if (nm == null || nm._peers.Count == 0) return false;
+
+            if (nm._setlist.Contains(song.Hash))
+            {
+                nm.ShowSetlist(); // already there: just show it
+            }
+            else
+            {
+                nm._openSetlistOnUpdate = true;
+                nm.EditSetlist(Msg.SetlistAdd, song.Hash);
+            }
+            return true;
+        }
+
+        // Clients ask the host, the host applies and tells everyone
+        private void EditSetlist(Msg op, HashWrapper hash, int adder = -1, string nick = null)
+        {
+            if (_mode == NetplayMode.Client)
+            {
+                if (_peers.Count > 0)
+                {
+                    string myNick = LocalName();
+                    Send(_peers[0], op, op == Msg.SetlistStart ? null : (Action<BinaryWriter>) (w =>
+                    {
+                        hash.Serialize(w);
+                        if (op == Msg.SetlistAdd) w.Write(myNick);
+                    }));
+                }
+                return;
+            }
+
+            switch (op)
+            {
+                case Msg.SetlistAdd:
+                    if (_setlist.Contains(hash) || !SongContainer.SongsByHash.ContainsKey(hash) ||
+                        (CommonSongs != null && !CommonSongs.Contains(hash)))
+                    {
+                        return;
+                    }
+
+                    _setlist.Add(hash);
+                    BroadcastSetlist();
+
+                    if (adder < 0) adder = _myId;
+                    nick ??= LocalName();
+                    Broadcast(Msg.SetlistAdded, w =>
+                    {
+                        w.Write(adder);
+                        w.Write(nick);
+                        hash.Serialize(w);
+                    });
+                    ToastAdded(adder, nick, hash);
+                    return;
+                case Msg.SetlistRemove:
+                    _setlist.Remove(hash);
+                    break;
+                case Msg.SetlistStart:
+                    if (_setlistPlaying || InSession || _pendingSong != null || _queuedSong != null) return;
+                    _setlistPlaying = true;
+                    PlayNextFromSetlist();
+                    return;
+            }
+
+            BroadcastSetlist();
+        }
+
+        // Host: announce the next song to everyone (also to itself)
+        private void PlayNextFromSetlist()
+        {
+            _framesByPeer.Clear();
+            _remotePlayers.Clear();
+            _startReceived = false;
+
+            if (_setlist.Count == 0 || _peers.Count == 0)
+            {
+                _setlistPlaying = false;
+                BroadcastSetlist();
+                ToastManager.ToastInformation("LAN: playlist finished");
+                return;
+            }
+
+            var hash = _setlist[0];
+            _setlist.RemoveAt(0);
+            BroadcastSetlist();
+
+            var noFail = SettingsManager.Settings.NoFail.Value;
+            Broadcast(Msg.Song, w =>
+            {
+                hash.Serialize(w);
+                w.Write((int) noFail);
+            });
+
+            _queuedSong = SongContainer.SongsByHash[hash][0];
+            ToastManager.ToastInformation($"LAN: next song: {_queuedSong.Name}");
+        }
+
+        private void BroadcastSetlist()
+        {
+            var list = _setlist.ToList();
+            bool playing = _setlistPlaying;
+            Broadcast(Msg.Setlist, w =>
+            {
+                w.Write(playing);
+                WriteHashes(w, list);
+            });
+            OnSetlistChanged();
+        }
+
+        private void OnSetlistChanged()
+        {
+            // Only the PC that added a song opens the modal (the others get a notification); an open one is refreshed.
+            // Shown from Update, as soon as this PC is in the music library with no other dialog open.
+            bool canShow = !_setlistPlaying && _setlist.Count > 0;
+            _showSetlist = canShow && (_setlistDialog != null || _openSetlistOnUpdate);
+            if (canShow) _openSetlistOnUpdate = false;
+            if (!canShow && _setlistDialog != null)
+            {
+                DialogManager.Instance.ClearDialog();
+            }
+        }
+
+        // The setlist modal, opened on every PC whenever the setlist changes. False if it can't be shown now.
+        private bool ShowSetlist()
+        {
+            bool ours = _setlistDialog != null;
+            if (DialogManager.Instance.IsDialogShowing && !ours) return false; // don't close what the player is doing
+            if (GlobalVariables.Instance.CurrentScene != SceneIndex.Menu || MenuManager.Instance == null) return false;
+
+            var top = MenuManager.Instance.CurrentMenu;
+            if (top != MenuManager.Menu.MusicLibrary && top != MenuManager.Menu.MainMenu) return false;
+
+            if (ours) DialogManager.Instance.ClearDialog();
+
+            var dialog = _setlistDialog = DialogManager.Instance.ShowList(_setlistPlaying
+                ? $"LAN setlist: {_setlist.Count} songs to go"
+                : $"LAN setlist: {_setlist.Count} songs");
+            var colors = MenuData.Colors;
+
+            for (int i = 0; i < _setlist.Count; i++)
+            {
+                var hash = _setlist[i];
+                if (!SongContainer.SongsByHash.TryGetValue(hash, out var songs)) continue;
+
+                var row = AddRow(dialog);
+                AddRowButton(dialog, row, $"{i + 1}. {songs[0].Name} - {songs[0].Artist}", () => { }, false, null, 0);
+                var trash = AddRowButton(dialog, row, TrashIcon != null ? "" : "X",
+                    () => EditSetlist(Msg.SetlistRemove, hash), false, colors.NavigationRed, ROW_HEIGHT);
+                AddIcon(trash.transform, TrashIcon, 15);
+            }
+
+            var actions = AddRow(dialog);
+            if (!_setlistPlaying && _setlist.Count > 0)
+            {
+                AddRowButton(dialog, actions, "Start playlist", () => EditSetlist(Msg.SetlistStart, default), true,
+                    colors.NavigationGreen, 0);
+            }
+            AddRowButton(dialog, actions, "Add more songs", () => { }, true, colors.NavigationBlue, 0);
+            return true;
+        }
+
+        private void ToastAdded(int adder, string nick, HashWrapper hash)
+        {
+            if (adder == _myId || !SongContainer.SongsByHash.TryGetValue(hash, out var songs)) return;
+
+            ToastManager.ToastInformation($"{nick} added {songs[0].Name} - {songs[0].Artist}");
+        }
+
+        private const float ROW_HEIGHT = 75f; // the list dialog button's height
+
+        private static Sprite _trashIcon, _personIcon;
+        private static Sprite TrashIcon  => _trashIcon  ??= LoadIcon("AssortedIcons[UIIcons_0]");
+        public static Sprite PersonIcon  => _personIcon ??= LoadIcon("ProfileGeneric");
+
+        private static Sprite LoadIcon(string key)
+        {
+            try
+            {
+                return Addressables.LoadAssetAsync<Sprite>(key).WaitForCompletion();
+            }
+            catch (Exception e)
+            {
+                YargLogger.LogWarning($"Netplay: icon {key} not found: {e.Message}");
+                return null;
+            }
+        }
+
+        // A horizontal row in the list dialog, so buttons can sit side by side
+        private static Transform AddRow(ListDialog dialog)
+        {
+            var row = new GameObject("Row", typeof(RectTransform), typeof(HorizontalLayoutGroup));
+            var rect = (RectTransform) row.transform;
+            rect.SetParent(dialog.ListContainer, false);
+            rect.sizeDelta = new Vector2(0, ROW_HEIGHT);
+
+            var layout = row.GetComponent<HorizontalLayoutGroup>();
+            layout.spacing = 10;
+            layout.childControlWidth = true;
+            layout.childControlHeight = true;
+            layout.childForceExpandWidth = false;
+            layout.childForceExpandHeight = true;
+            return rect;
+        }
+
+        // width 0 = share the free space
+        private static ColoredButton AddRowButton(ListDialog dialog, Transform row, string text, UnityAction onClick,
+            bool closeOnClick, Color? color, float width)
+        {
+            var button = dialog.AddListButton(text, onClick, closeOnClick);
+            button.transform.SetParent(row, false);
+
+            if (!button.TryGetComponent<LayoutElement>(out var layout)) layout = button.gameObject.AddComponent<LayoutElement>();
+            layout.minWidth = width;
+            layout.preferredWidth = width;
+            layout.flexibleWidth = width > 0 ? 0 : 1;
+
+            if (color != null) button.SetBackgroundAndTextColor(color.Value);
+            return button;
+        }
+
+        /// <summary>Puts an icon over a button/text, inset by <paramref name="padding"/> pixels.</summary>
+        public static Image AddIcon(Transform parent, Sprite sprite, float padding)
+        {
+            if (sprite == null) return null;
+
+            var icon = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+            var rect = (RectTransform) icon.transform;
+            rect.SetParent(parent, false);
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = new Vector2(padding, padding);
+            rect.offsetMax = new Vector2(-padding, -padding);
+
+            var image = icon.GetComponent<Image>();
+            image.sprite = sprite;
+            image.preserveAspect = true;
+            image.raycastTarget = false;
+            return image;
+        }
+
+        private void ClearSetlist()
+        {
+            _setlist.Clear();
+            _setlistPlaying = false;
+            _showSetlist = false;
+            _openSetlistOnUpdate = false;
+            _queuedSong = null;
+            _pendingSong = null;
+            if (_setlistDialog != null) DialogManager.Instance.ClearDialog();
+        }
+
+        // Someone left the song: stop the playlist, the rest of the setlist stays
+        private void OnSongCancelled()
+        {
+            _pendingSong = null;
+            _queuedSong = null;
+            if (_setlistPlaying)
+            {
+                _setlistPlaying = false;
+                if (_mode == NetplayMode.Host) BroadcastSetlist();
+            }
+        }
+
+        #endregion
 
         private static void SetCommonSongs(HashSet<HashWrapper> common)
         {
@@ -752,61 +1244,15 @@ namespace YARG.Netplay
         public static void OnSongChosen()
         {
             var nm = Instance;
-            if (nm == null || nm._peers.Count == 0) return;
+            if (nm == null || nm._peers.Count == 0 || nm._pendingSong == null) return;
 
             ref var state = ref GlobalVariables.State;
-            if (state.IsPractice || state.IsReplay || state.PlayingAShow) return;
+            if (state.IsPractice || state.IsReplay || state.PlayingAShow || state.CurrentSong != nm._pendingSong) return;
 
-            var song = state.CurrentSong;
-            if (nm._pendingSong != null && song == nm._pendingSong)
-            {
-                // Joining a song somebody else picked
-                state.SongSpeed = nm._hostSpeed;
-                nm._pendingSong = null;
-                InSession = true;
-                return;
-            }
-
-            if (!nm.IsMyTurn) return; // Not our pick (blocked in the library), plays alone
-
-            nm._framesByPeer.Clear();
-            nm._remotePlayers.Clear();
-            nm._startReceived = false;
+            // Every PC must play at the same speed
+            state.SongSpeed = 1f;
+            nm._pendingSong = null;
             InSession = true;
-
-            float speed = state.SongSpeed;
-            if (nm._mode == NetplayMode.Host)
-            {
-                var noFail = SettingsManager.Settings.NoFail.Value;
-                nm.Broadcast(Msg.Song, w =>
-                {
-                    song.Hash.Serialize(w);
-                    w.Write(speed);
-                    w.Write((int) noFail);
-                });
-            }
-            else
-            {
-                nm.Send(nm._peers[0], Msg.PickSong, w =>
-                {
-                    song.Hash.Serialize(w);
-                    w.Write(speed);
-                });
-            }
-        }
-
-        private bool IsMyTurn => _peers.Count == 0 || _turnPeer == -1 || _turnPeer == _myId;
-
-        /// <summary>
-        /// Called by the music library before opening a song; false (with a toast) when it is another PC's turn.
-        /// </summary>
-        public static bool CanPickSong()
-        {
-            var nm = Instance;
-            if (nm == null || nm.IsMyTurn) return true;
-
-            ToastManager.ToastWarning($"LAN: it's {nm._turnName}'s turn to pick the song");
-            return false;
         }
 
         /// <summary>
@@ -818,6 +1264,8 @@ namespace YARG.Netplay
         {
             var nm = Instance;
             nm._gameManager = gameManager;
+            // Someone leaving during the wait reloads the scene: stop waiting so nothing is sent for a dead song
+            var token = gameManager.GetCancellationTokenOnDestroy();
 
             var mine = new byte[localPlayers.Count][];
             for (int i = 0; i < localPlayers.Count; i++)
@@ -829,9 +1277,12 @@ namespace YARG.Netplay
             if (nm._mode == NetplayMode.Host)
             {
                 float deadline = Time.realtimeSinceStartup + HOST_WAIT_TIMEOUT;
-                await UniTask.WaitUntil(() =>
+                if (await UniTask.WaitUntil(() =>
                     nm._peers.All(p => nm._framesByPeer.ContainsKey(p.Id)) ||
-                    Time.realtimeSinceStartup > deadline);
+                    Time.realtimeSinceStartup > deadline, cancellationToken: token).SuppressCancellationThrow())
+                {
+                    return null;
+                }
 
                 nm._framesByPeer[nm._myId] = mine;
                 var all = nm._framesByPeer.ToList();
@@ -848,7 +1299,11 @@ namespace YARG.Netplay
             else if (nm._peers.Count > 0)
             {
                 nm.Send(nm._peers[0], Msg.Frames, w => WriteFrames(w, mine));
-                await UniTask.WaitUntil(() => nm._startReceived || nm._peers.Count == 0);
+                if (await UniTask.WaitUntil(() => nm._startReceived || nm._peers.Count == 0,
+                    cancellationToken: token).SuppressCancellationThrow())
+                {
+                    return null;
+                }
             }
 
             var remote = new List<YargPlayer>();
@@ -889,13 +1344,36 @@ namespace YARG.Netplay
             nm.PrepareRestart();
         }
 
-        /// <summary>Quits the song on every PC.</summary>
+        /// <summary>The local player left the song (pause menu quit or back from the difficulty select): everyone leaves it.</summary>
         public static void SendQuit()
         {
             var nm = Instance;
-            if (!InSession || nm == null) return;
+            if (nm == null || nm._peers.Count == 0 || !(InSession || nm._pendingSong != null)) return;
 
             nm.Broadcast(Msg.Quit, null);
+            nm.OnSongCancelled();
+        }
+
+        /// <summary>True in a LAN playlist with songs left: the pause menu offers "Next Song".</summary>
+        public static bool HasNextSong => InSession && Instance != null && Instance._setlistPlaying && Instance._setlist.Count > 0;
+
+        /// <summary>Skips to the next setlist song on every PC.</summary>
+        public static void SendNext()
+        {
+            var nm = Instance;
+            if (!HasNextSong) return;
+
+            nm.Broadcast(Msg.Next, null);
+            nm.LeaveForNextSong();
+        }
+
+        // Leaving gameplay ends the session, and the host then announces the next song (see EndSession)
+        private void LeaveForNextSong()
+        {
+            if (!InSession || GlobalVariables.Instance.CurrentScene != SceneIndex.Gameplay) return;
+
+            GlobalVariables.State = PersistentState.Default;
+            GlobalVariables.Instance.LoadScene(SceneIndex.Menu);
         }
 
         // Frames are cleared now, not when the old scene is destroyed, so a fast peer's new frames are not lost
@@ -904,6 +1382,7 @@ namespace YARG.Netplay
             _restarting = true;
             _remotePlayers.Clear();
             _framesByPeer.Clear();
+            _peerClocks.Clear();
             _startReceived = false;
             _gameManager = null;
         }
@@ -920,17 +1399,17 @@ namespace YARG.Netplay
             InSession = false;
             if (Instance == null) return;
 
-            // A song was played together: next PC picks
-            if (wasInSession && Instance._mode == NetplayMode.Host && Instance._turnOrder.Count > 0)
-            {
-                Instance._turnIndex = (Instance._turnIndex + 1) % Instance._turnOrder.Count;
-                Instance.UpdateTurn();
-            }
-
             Instance._remotePlayers.Clear();
             Instance._framesByPeer.Clear();
+            Instance._peerClocks.Clear();
             Instance._startReceived = false;
             Instance._gameManager = null;
+
+            // The song ended: on to the next one (players still on the score screen join when they leave it)
+            if (wasInSession && Instance._mode == NetplayMode.Host && Instance._setlistPlaying)
+            {
+                Instance.PlayNextFromSetlist();
+            }
         }
 
         public static void SendInput(BasePlayer player, GameInput input)
@@ -947,6 +1426,28 @@ namespace YARG.Netplay
                 w.Write(input.Time);
                 w.Write(input.Action);
                 w.Write(input.Integer);
+            });
+        }
+
+        /// <summary>The input time the PC owning a remote player has reached; its inputs up to then have all arrived (TCP keeps order).</summary>
+        public static bool TryGetPeerClock(int peerId, out double time)
+        {
+            time = 0;
+            return Instance != null && Instance._peerClocks.TryGetValue(peerId, out time);
+        }
+
+        // LateUpdate: after every player's Update, so inputs queued this frame (mic included) are sent before the clock
+        private void LateUpdate()
+        {
+            var gm = _gameManager;
+            if (!InSession || gm == null || !gm.Started || _peers.Count == 0) return;
+
+            int peerId = _myId;
+            double time = gm.InputTime;
+            Broadcast(Msg.Clock, w =>
+            {
+                w.Write(peerId);
+                w.Write(time);
             });
         }
 
@@ -971,15 +1472,15 @@ namespace YARG.Netplay
             }
         }
 
-        private static HashSet<HashWrapper> ReadHashes(BinaryReader reader)
+        private static List<HashWrapper> ReadHashes(BinaryReader reader)
         {
             int count = reader.ReadInt32();
-            var set = new HashSet<HashWrapper>(count);
+            var list = new List<HashWrapper>(count);
             for (int i = 0; i < count; i++)
             {
-                set.Add(HashWrapper.Deserialize(reader.BaseStream));
+                list.Add(HashWrapper.Deserialize(reader.BaseStream));
             }
-            return set;
+            return list;
         }
 
         private static void WriteFrames(BinaryWriter writer, byte[][] frames)

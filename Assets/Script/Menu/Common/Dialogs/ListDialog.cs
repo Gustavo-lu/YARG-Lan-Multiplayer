@@ -13,6 +13,8 @@ namespace YARG.Menu.Dialogs
         [SerializeField]
         private ColoredButton _listButtonPrefab;
 
+        public Transform ListContainer => _listContainer;
+
         public ColoredButton AddListButton(string text, UnityAction handler, bool closeOnClick = true)
         {
             var button = AddListEntry(_listButtonPrefab);

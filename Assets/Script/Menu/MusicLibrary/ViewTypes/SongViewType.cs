@@ -156,8 +156,8 @@ namespace YARG.Menu.MusicLibrary
                 return;
             }
 
-            // LAN: only the PC whose turn it is picks the song
-            if (!NetplayManager.CanPickSong())
+            // LAN: in a room, songs go to the shared setlist instead
+            if (MusicLibraryMenu.LibraryMode != MusicLibraryMode.Practice && NetplayManager.AddToSetlist(SongEntry))
             {
                 return;
             }

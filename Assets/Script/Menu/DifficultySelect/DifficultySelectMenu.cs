@@ -116,6 +116,8 @@ namespace YARG.Menu.DifficultySelect
                     {
                         if (_playerIndex == 0)
                         {
+                            // LAN: backing out cancels the song for everyone, or they would wait for us forever
+                            NetplayManager.SendQuit();
                             MenuManager.Instance.PopMenu();
                         }
                         else
@@ -521,6 +523,7 @@ namespace YARG.Menu.DifficultySelect
                 // If everyone is sitting out, show a warning and boot back to music library
                 if (PlayerContainer.Players.All(i => i.SittingOut))
                 {
+                    NetplayManager.SendQuit();
                     MenuManager.Instance.PopMenu();
 
                     DialogManager.Instance.ShowMessage("Nobody's Playing!",

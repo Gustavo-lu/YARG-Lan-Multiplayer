@@ -207,6 +207,7 @@ namespace YARG.Gameplay
             {
                 context.SetLoadingText("Waiting for LAN players...");
                 var remotePlayers = await NetplayManager.ExchangePlayers(this, _players);
+                if (remotePlayers == null) return; // someone left while we waited, the scene is unloading
                 CreatePlayers(remotePlayers);
                 NetplayManager.RegisterRemotePlayers(_players.Where(p => p.Player.IsRemote));
                 YargPlayers = YargPlayers.Concat(remotePlayers).ToArray();
