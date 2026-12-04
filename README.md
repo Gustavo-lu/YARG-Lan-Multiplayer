@@ -69,7 +69,7 @@ Anyone in the room can add songs, remove any entry with the trash button next to
 Requires Unity `6000.3.5f2`, Git LFS, and the .NET SDK (for NuGet restore).
 
 ```bash
-git clone -b lan-multiplayer --recursive https://github.com/Gustavo-lu/YARG.git
+git clone -b lan-multiplayer --recursive https://github.com/Gustavo-lu/YARG-Lan-Multiplayer.git
 ```
 
 ### Windows
