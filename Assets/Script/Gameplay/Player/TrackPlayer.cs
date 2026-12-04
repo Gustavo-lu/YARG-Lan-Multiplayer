@@ -249,8 +249,12 @@ namespace YARG.Gameplay.Player
                 Engine.SetSpeed(GameManager.SongSpeed);
             }
 
-            // Arcade feel: 10% more lenient hit window than the preset (judging only, note visuals untouched)
-            Engine.BaseParameters.HitWindow.Scale *= 1.1;
+            // Arcade feel: 10% more lenient hit window than the preset (judging only, note visuals untouched).
+            // Not for guitar and bass (five fret), which keep the preset's window
+            if (this is not FiveFretGuitarPlayer)
+            {
+                Engine.BaseParameters.HitWindow.Scale *= 1.1;
+            }
 
             GameManager.BeatEventHandler.Audio.Subscribe(MetronomeTick, BeatEventType.Measure);
             GameManager.BeatEventHandler.Audio.Subscribe(MetronomeTock, BeatEventType.QuarterNote);

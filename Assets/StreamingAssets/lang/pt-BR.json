@@ -65,7 +65,8 @@
             "NoDynamics": "Sem Dinâmicas",
             "NoVocalPercussion": "Sem Percussão",
             "RangeCompress": "Sem Mudança de Alcance",
-            "OpensToGreens": "Abertas para Verdes"
+            "OpensToGreens": "Abertas para Verdes",
+            "StaticVocals": "Vocal Estático"
         },
         "SortAttribute": {
             "Album": "Álbum",
@@ -352,6 +353,7 @@
             "PlaylistAddedToSet": "Adicionadas {0:N0} músicas da playlist na setlist",
             "StartSet": "Iniciar o setlist",
             "PlayShow": "Tocar um show",
+            "LanSetlist": "Setlist LAN",
             "Filters": "Filtros",
             "NoSongsInPlaylist": "Sem músicas na playlist",
             "CannotAddToSelf": "Valeu a tentativa, Jaden, mas não, eu não vou criar um ouroboros para você.",

@@ -65,7 +65,8 @@
             "NoDynamics": "No Dynamics",
             "NoVocalPercussion" : "No Percussion",
             "RangeCompress": "No Range Shifts",
-            "OpensToGreens": "Opens To Greens"
+            "OpensToGreens": "Opens To Greens",
+            "StaticVocals": "Static Vocals"
         },
         "SortAttribute": {
             "Album": "Album",
@@ -363,6 +364,7 @@
             "PlaylistAddedToSet": "Added {0:N0} Songs From Playlist To Setlist",
             "StartSet": "Start The Set",
             "PlayShow": "Play A Show",
+            "LanSetlist": "LAN Setlist",
             "Filters": "Filters",
             "NoSongsInPlaylist": "No Songs In Playlist",
             "CannotAddToSelf": "No, I will not create an ouroboros for you. Nice try, Jaden.",
