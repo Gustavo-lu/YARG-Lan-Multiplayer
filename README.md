@@ -54,14 +54,14 @@ When clients connect, they send the hashes of their song library to the host. Th
 Anyone in the room can add songs, remove any entry with the trash button next to it, or start the playlist.
 
 - Clicking a song adds it to the queue and opens the setlist modal only for the person who clicked it (or refreshes it if you already had it open). Everyone else gets a toast (`<nickname> added <Song> - <Artist>`) so nobody gets interrupted while scrolling the library.
-- Press **Yellow** (`LAN Setlist` / `Setlist LAN`) from the music library anytime to open the queue without adding a song.
+- Press **Yellow** (`LAN Setlist`) from the music library anytime to open the queue without adding a song.
 - The modal lists the queued tracks in order with **Start playlist** (green) and **Add more songs** (blue) side by side.
 - Songs play back-to-back. When one ends, the host automatically moves to the next track; players still looking at the score screen enter difficulty select as soon as they leave it, and a toast shows what's coming up after the current song.
 - While playing a LAN playlist with tracks left, the pause menu enables **Skip / Next Song**, skipping the current song for everyone and moving straight to the next one.
 
 ## Gameplay Tweaks
 
-- **Static Vocals modifier:** Added `Static Vocals` (`Vocal Estático` in pt-BR) directly in the vocals modifier list alongside the global setting. Phrases stay fixed on screen (Guitar Hero / Rock Band style) instead of scrolling, and it doesn't count as an engine-changing modifier on the score card.
+- **Static Vocals modifier:** Added `Static Vocals` directly in the vocals modifier list alongside the global setting. Phrases stay fixed on screen (Guitar Hero / Rock Band style) instead of scrolling, and it doesn't count as an engine-changing modifier on the score card.
 - **10% wider hit window on drums and keys:** Non-guitar track players (drums, keys, pro keys) use `HitWindow.Scale *= 1.1` for judging only (note visuals stay the same), giving a slightly looser arcade feel. Five-fret guitar and bass keep the preset's original hit window.
 
 ## Building
