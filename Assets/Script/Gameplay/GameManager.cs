@@ -866,7 +866,7 @@ namespace YARG.Gameplay
                         SetEditHUD(false);
                     }
 
-                    if ((!IsPractice || PracticeManager.HasSelectedSection) && !DialogManager.Instance.IsDialogShowing && !PlayerHasFailed)
+                    if (IsSongStarted && (!IsPractice || PracticeManager.HasSelectedSection) && !DialogManager.Instance.IsDialogShowing && !PlayerHasFailed)
                     {
                         SetPaused(!_songRunner.Paused);
                     }

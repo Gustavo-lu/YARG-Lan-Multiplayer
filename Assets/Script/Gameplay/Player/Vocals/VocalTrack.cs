@@ -5,6 +5,7 @@ using UnityEngine;
 using UnityEngine.Assertions;
 using YARG.Core;
 using YARG.Core.Chart;
+using YARG.Core.Game;
 using YARG.Core.Logging;
 using YARG.Gameplay.HUD;
 using YARG.Gameplay.Visuals;
@@ -195,6 +196,9 @@ namespace YARG.Gameplay.Player
 
         public int LyricLaneCount { get; private set; }
 
+        /// <summary>Static lyrics: the setting, or the primary player's Static Vocals modifier.</summary>
+        public bool StaticMode { get; private set; }
+
         [HideInInspector]
         public bool AllowStarPower;
 
@@ -254,6 +258,8 @@ namespace YARG.Gameplay.Player
         public void Initialize(VocalsTrack vocalsTrack, YargPlayer primaryPlayer, float? trackSpeed)
         {
             _originalVocalsTrack = vocalsTrack;
+            StaticMode = SettingsManager.Settings.StaticVocalsMode.Value ||
+                primaryPlayer.Profile.IsModifierActive(Modifier.StaticVocals);
 
             // Apply the modifiers of the primary player. All players should have the
             // same modifier(s) chosen.
@@ -275,7 +281,7 @@ namespace YARG.Gameplay.Player
 
             // If we're in scrolling lyrics mode and weren't provided a vocal scroll speed, determine if we need
             // to increase the speed to keep the lyrics from being pushed too far out of sync.
-            else if (!SettingsManager.Settings.StaticVocalsMode.Value)
+            else if (!StaticMode)
             {
                 scalingFactor = GetScrollSpeedScalingFactor(vocalsTrack.Parts);
             }

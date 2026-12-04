@@ -49,13 +49,13 @@ namespace YARG.Gameplay.Player
                 SpawnNotesInPhrase(_scrollingNoteTrackers[i], i);
                 SpawnPhraseLines(i);
 
-                if (!SettingsManager.Settings.StaticVocalsMode.Value)
+                if (!StaticMode)
                 {
                     SpawnScrollingLyrics(_scrollingLyricTrackers[i], i);
                 }
             }
 
-            if (SettingsManager.Settings.StaticVocalsMode.Value)
+            if (StaticMode)
             {
                 for (int i = 0; i < LyricLaneCount; i++)
                 {

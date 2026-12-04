@@ -26,7 +26,7 @@ namespace YARG.Gameplay.Visuals
 
         protected override void InitializeElement()
         {
-            if (SettingsManager.Settings.StaticVocalsMode.Value)
+            if (VocalTrack.StaticMode)
             {
                 if (_scaleZ is null || _positionZ is null)
                 {

@@ -82,6 +82,8 @@ namespace YARG.Netplay
             SetlistAdded,  // host -> clients: who added which song (a notification, the modal only opens for the adder)
             Next,          // someone skipped to the next song: everyone leaves it, the playlist goes on
             Clock,         // every frame in gameplay: this PC's input time, so remote engines never judge notes whose inputs have not arrived
+            Ping,          // client -> host: the client's clock, answered on the reader thread
+            Pong,          // host -> client: the ping's clock + the host's clock, so the client knows the host's time
         }
 
         private class Peer
@@ -142,6 +144,12 @@ namespace YARG.Netplay
         private readonly Dictionary<(int, int), BasePlayer> _remotePlayers = new();
         private readonly Dictionary<int, double>            _peerClocks = new();
         private bool        _startReceived;
+        private double      _startAt;        // when the song starts, on the host's clock
+        private double      _hostOffset;     // host clock - this PC's clock (0 on the host)
+        private double      _bestPingRtt = double.MaxValue;
+        private readonly object _clockLock = new();
+        private const double START_LEAD = 3;   // seconds between the host sending Start and everyone starting the song
+        private const int    PING_COUNT = 5;
         private SongEntry   _pendingSong;   // in the difficulty select for this song
         private GameManager _gameManager;
         private bool        _applyingRemotePause;
@@ -366,6 +374,24 @@ namespace YARG.Netplay
                         if (data.Length != length - 1)
                         {
                             throw new EndOfStreamException();
+                        }
+
+                        // Clock sync is handled here, not in Update, so a frame of latency does not skew it
+                        if (type == Msg.Ping)
+                        {
+                            double hostNow = Now;
+                            Send(peer, Msg.Pong, w =>
+                            {
+                                w.Write(data);
+                                w.Write(hostNow);
+                            });
+                            continue;
+                        }
+
+                        if (type == Msg.Pong)
+                        {
+                            OnPong(data, Now);
+                            continue;
                         }
 
                         _inbox.Enqueue((peer, type, data));
@@ -600,6 +626,7 @@ namespace YARG.Netplay
                 case Msg.Welcome:
                 {
                     _myId = reader.ReadInt32();
+                    SyncClock();
                     var hashes = SongContainer.SongsByHash.Keys.ToList();
                     Send(from, Msg.Library, w => WriteHashes(w, hashes));
                     break;
@@ -675,6 +702,7 @@ namespace YARG.Netplay
                         int peerId = reader.ReadInt32();
                         _framesByPeer[peerId] = ReadFrames(reader);
                     }
+                    _startAt = reader.ReadDouble();
                     _startReceived = true;
                     break;
                 }
@@ -787,6 +815,7 @@ namespace YARG.Netplay
 
             _framesByPeer.Clear();
             _startReceived = false;
+            SyncClock(); // PC clocks drift apart slowly, so measure again for every song
 
             if (!SongContainer.SongsByHash.TryGetValue(hash, out var songs))
             {
@@ -966,6 +995,13 @@ namespace YARG.Netplay
                 nm.EditSetlist(Msg.SetlistAdd, song.Hash);
             }
             return true;
+        }
+
+        /// <summary>Opens the LAN setlist modal from the music library, without adding a song.</summary>
+        public static void OpenSetlist()
+        {
+            if (Instance == null || Instance._peers.Count == 0) return;
+            Instance.ShowSetlist();
         }
 
         // Clients ask the host, the host applies and tells everyone
@@ -1286,6 +1322,8 @@ namespace YARG.Netplay
 
                 nm._framesByPeer[nm._myId] = mine;
                 var all = nm._framesByPeer.ToList();
+                double startAt = Now + START_LEAD;
+                nm._startAt = startAt;
                 nm.Broadcast(Msg.Start, w =>
                 {
                     w.Write(all.Count);
@@ -1294,6 +1332,7 @@ namespace YARG.Netplay
                         w.Write(peerId);
                         WriteFrames(w, frames);
                     }
+                    w.Write(startAt);
                 });
             }
             else if (nm._peers.Count > 0)
@@ -1449,6 +1488,47 @@ namespace YARG.Netplay
                 w.Write(peerId);
                 w.Write(time);
             });
+        }
+
+        // Monotonic and high resolution, unlike DateTime.Now (15 ms steps on Windows, and PC clocks can be seconds apart)
+        private static double Now => System.Diagnostics.Stopwatch.GetTimestamp() / (double) System.Diagnostics.Stopwatch.Frequency;
+
+        private void SyncClock()
+        {
+            if (_mode != NetplayMode.Client || _peers.Count == 0) return;
+
+            lock (_clockLock) _bestPingRtt = double.MaxValue;
+            for (int i = 0; i < PING_COUNT; i++)
+            {
+                double now = Now;
+                Send(_peers[0], Msg.Ping, w => w.Write(now));
+            }
+        }
+
+        // Reader thread. Keeps the ping with the shortest round trip: its half-way point is the most accurate
+        private void OnPong(byte[] data, double received)
+        {
+            double sent = BitConverter.ToDouble(data, 0);
+            double hostTime = BitConverter.ToDouble(data, 8);
+            double rtt = received - sent;
+            lock (_clockLock)
+            {
+                if (rtt >= _bestPingRtt) return;
+                _bestPingRtt = rtt;
+                _hostOffset = hostTime - (sent + received) / 2;
+            }
+        }
+
+        /// <summary>Waits for the start time the host chose, so every PC starts the song at the same moment.</summary>
+        public static async UniTask WaitForStart(CancellationToken token)
+        {
+            var nm = Instance;
+            if (!InSession || nm == null) return;
+
+            double target;
+            lock (nm._clockLock) target = nm._startAt - nm._hostOffset;
+            // shortcut: checked once per frame, so PCs can still differ by up to one frame (~7-16 ms); spin-wait if that is ever audible
+            await UniTask.WaitUntil(() => Now >= target, cancellationToken: token);
         }
 
         public static void SendPause(bool paused)

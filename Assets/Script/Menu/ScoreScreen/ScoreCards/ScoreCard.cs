@@ -246,7 +246,8 @@ namespace YARG.Menu.ScoreScreen
             bool nonEngineModifiersUsed = false;
             foreach (var modifier in EnumExtensions<Modifier>.Values)
             {
-                if (modifier == Modifier.None) continue;
+                // Static vocals only changes the display (and has no icon)
+                if (modifier is Modifier.None or Modifier.StaticVocals) continue;
 
                 if (!Player.Profile.IsModifierActive(modifier)) continue;
 

@@ -278,6 +278,9 @@ namespace YARG.Gameplay
             YargLogger.LogFormatDebug("Audio calibration: {0}, video calibration: {1}, song offset: {2}",
                 _songRunner.AudioCalibration, _songRunner.VideoCalibration, _songRunner.SongOffset);
 
+            // LAN: every PC starts at the host's chosen time; someone leaving meanwhile unloads the scene
+            if (await NetplayManager.WaitForStart(this.GetCancellationTokenOnDestroy()).SuppressCancellationThrow()) return;
+
             // Loaded, enable updates
             enabled = true;
             IsSongStarted = true;

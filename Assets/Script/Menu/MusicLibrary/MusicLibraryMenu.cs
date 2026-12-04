@@ -15,6 +15,7 @@ using YARG.Menu.Filters;
 using YARG.Menu.ListMenu;
 using YARG.Menu.Navigation;
 using YARG.Menu.Persistent;
+using YARG.Netplay;
 using YARG.Player;
 using YARG.Playlists;
 using YARG.Scores;
@@ -348,6 +349,8 @@ namespace YARG.Menu.MusicLibrary
                         hide: true
                     ),
                 new NavigationScheme.Entry(MenuAction.Red, "Menu.Common.Back", Back, hide: true),
+                NetplayManager.InRoom ?
+                    new NavigationScheme.Entry(MenuAction.Yellow, "Menu.MusicLibrary.LanSetlist", NetplayManager.OpenSetlist) :
                 setListNotEmpty ?
                     new NavigationScheme.Entry(MenuAction.Yellow, "Menu.MusicLibrary.StartSet", StartSetlist) :
                     new NavigationScheme.Entry(MenuAction.Yellow, "Menu.MusicLibrary.PlayShow", EnterShowMode),
